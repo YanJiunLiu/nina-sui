@@ -1,0 +1,774 @@
+/* =========================================================
+   Pikmin Bloom Hub: Monthly Events, Event Mushrooms & 5-Layer Decor Ranking
+   ========================================================= */
+.pikmin-stage {
+  height: 100%;
+  overflow-y: auto;
+  padding: 20px 24px 44px;
+  background: var(--bg-canvas);
+}
+
+.pikmin-container {
+  max-width: 1220px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pikmin-loading {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13.5px;
+}
+
+.pikmin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.pikmin-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pikmin-hero-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pikmin-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pikmin-month-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ok);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.pikmin-source-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.pikmin-h1 {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink-1);
+  margin-top: 2px;
+}
+
+.pikmin-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Subtabs */
+.pikmin-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.pikmin-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pikmin-subtab:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-1);
+}
+
+.pikmin-subtab.active {
+  background: var(--ok);
+  color: #fff;
+  border-color: var(--ok);
+}
+
+/* Sections */
+.pikmin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pikmin-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pikmin-section-head h2 {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-section-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* Flower of the Month Banner */
+.pikmin-flower-banner {
+  background: linear-gradient(135deg, #ecfdf5 0%, #ffffff 65%);
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.pikmin-flower-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 560px;
+}
+
+.pikmin-flower-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ok);
+  background: #ffffff;
+  border: 1px solid var(--ok-border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.pikmin-flower-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-flower-note {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.pikmin-flower-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pikmin-tag-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pikmin-tag-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+/* Event Cards */
+.pikmin-events-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pikmin-event-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pikmin-event-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pikmin-evt-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pikmin-evt-badge.active {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pikmin-evt-badge.upcoming {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pikmin-evt-dates {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.pikmin-evt-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  line-height: 1.35;
+}
+
+.pikmin-evt-summary {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.pikmin-bullet-list {
+  margin: 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.48;
+}
+
+.pikmin-evt-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* Mushrooms Grid */
+.pikmin-mushrooms-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pikmin-mushroom-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pikmin-mushroom-card.is-giant {
+  border-color: var(--warn-border);
+  background: linear-gradient(180deg, #fffdf5 0%, #ffffff 42%);
+}
+
+.pikmin-mush-type {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  margin-bottom: 4px;
+}
+
+.pikmin-mush-type.giant_event {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pikmin-mush-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-mush-meta {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pikmin-meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.pikmin-meta-k {
+  font-weight: 700;
+  color: var(--ink-3);
+  min-width: 68px;
+  flex-shrink: 0;
+}
+
+.pikmin-meta-v {
+  color: var(--ink-1);
+}
+
+.pikmin-mush-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pikmin-mush-block strong {
+  font-size: 12px;
+  color: var(--ink-1);
+}
+
+/* Chips */
+.pikmin-chip-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pikmin-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.pikmin-chip.soft {
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+
+.pikmin-chip.accent {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pikmin-chip.boost {
+  background: var(--err-soft);
+  color: var(--err);
+  border: 1px solid var(--err-border);
+}
+
+.pikmin-chip.mini {
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
+/* 3 Criteria Legend Filter Cards */
+.pikmin-criteria-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pikmin-criterion-card {
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pikmin-criterion-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.pikmin-criterion-card.active {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.pikmin-criterion-card strong {
+  font-size: 12.5px;
+  color: var(--ink-1);
+  line-height: 1.35;
+}
+
+.pikmin-crit-desc {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.pikmin-crit-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  width: fit-content;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.pikmin-crit-tag.c1,
+.pikmin-crit-pill.c1 {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.pikmin-crit-tag.c2,
+.pikmin-crit-pill.c2 {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pikmin-crit-tag.c3,
+.pikmin-crit-pill.c3 {
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+/* Search & Add Form */
+.pikmin-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pikmin-search-wrap {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  height: 36px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--ink-3);
+}
+
+.pikmin-search-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 13px;
+  outline: none;
+}
+
+.pikmin-toggle-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.pikmin-add-form {
+  background: var(--bg-surface);
+  border: 1px solid var(--brand-border);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pikmin-add-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pikmin-add-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 5-Layer Stack */
+.pikmin-layers-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pikmin-layer-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.pikmin-layer-head {
+  padding: 13px 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  border-left: 4px solid var(--brand);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pikmin-layer-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 720px;
+}
+
+.pikmin-tier-badge {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pikmin-layer-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-layer-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 3px;
+  line-height: 1.48;
+}
+
+.pikmin-layer-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pikmin-crit-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.pikmin-layer-count {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+
+.pikmin-layer-empty {
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.pikmin-decor-grid {
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pikmin-decor-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pikmin-decor-item.is-active-month {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.pikmin-decor-item.is-owned {
+  border-color: var(--ok-border);
+}
+
+.pikmin-decor-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pikmin-decor-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--ink-1);
+}
+
+.pikmin-active-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+}
+
+.pikmin-decor-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+
+.pikmin-owned-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pikmin-owned-btn.owned {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: var(--ok-border);
+}
+
+.pikmin-decor-power {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.pikmin-decor-hint {
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.pikmin-decor-note {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.pikmin-decor-foot {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pikmin-decor-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pikmin-layer-move {
+  height: 24px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+}
+
+@media (max-width: 1080px) {
+  .pikmin-events-grid,
+  .pikmin-mushrooms-grid,
+  .pikmin-criteria-grid,
+  .pikmin-decor-grid,
+  .pikmin-add-grid {
+    grid-template-columns: 1fr;
+  }
+}

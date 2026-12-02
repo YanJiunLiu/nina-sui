@@ -1,0 +1,7 @@
+target/
+.pnpm-store/
+web/node_modules/
+.git/
+.DS_Store
+*.log
+openwiki/.run.json

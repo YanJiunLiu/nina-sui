@@ -1,0 +1,13 @@
+/target
+.pnpm-store
+.DS_Store
+web/node_modules
+web/dist
+openwiki/.run.json
+
+# 本機運行資料、個人紀錄與所有敏感憑證（Jira / Gemini / SSH / Antigravity）
+.nina-sui/
+.env
+.env.*
+*.pem
+*.key
