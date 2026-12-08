@@ -1,51 +1,49 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { isPlainEnter } from '../utils/ime';
 import type {
+  ExecuteJiraPlanResponse,
   JiraAuthMode,
   JiraConfigPublic,
   JiraConnectionTestResult,
   JiraIssueDetail,
   JiraIssueDraft,
   JiraIssueSummary,
+  JiraPlanSubtask,
   JiraSearchResponse,
+  JiraWorkSyncResult,
 } from '../types/companion';
+import { JiraGeminiModal } from './JiraGeminiModal';
 import {
   IconBriefcase,
   IconCheck,
   IconExternal,
-  IconFileText,
   IconPlus,
   IconRefresh,
   IconSave,
   IconSearch,
   IconSend,
   IconSettings,
+  IconSparkle,
+  IconTrash,
 } from './Icons';
 
 interface JiraViewProps {
   onNotify: (message: string, isError?: boolean) => void;
-  onExportedToZdoc?: () => void;
+  focusIssueKey?: string | null;
+  onConsumedFocusKey?: () => void;
 }
 
 type UploadTarget = 'comment' | 'append_description' | 'replace_description';
-type DetailTab = 'compose' | 'view';
+type DetailTab = 'view' | 'compose';
 
-const JQL_PRESETS = [
-  {
-    id: 'my-open',
-    label: '指派給我（未完成）',
-    jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC',
-  },
-  {
-    id: 'my-all',
-    label: '指派給我（全部）',
-    jql: 'assignee = currentUser() ORDER BY updated DESC',
-  },
-  {
-    id: 'recent',
-    label: '最近更新',
-    jql: 'updated >= -14d ORDER BY updated DESC',
-  },
-];
+const ASSIGNED_OPEN_JQL =
+  'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC';
+
+// Module-level SWR cache so switching back to Jira tab renders instantaneously (0ms)
+let cachedJiraConfig: JiraConfigPublic | null = null;
+let cachedJiraDrafts: Record<string, JiraIssueDraft> | null = null;
+let cachedJiraIssues: { issues: JiraIssueSummary[]; total: number } | null = null;
+const cachedJiraDetails = new Map<string, JiraIssueDetail>();
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -73,38 +71,47 @@ function formatDateShort(raw: string): string {
   return raw.slice(0, 10);
 }
 
-export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }) => {
-  const [config, setConfig] = useState<JiraConfigPublic | null>(null);
+export const JiraView: React.FC<JiraViewProps> = ({
+  onNotify,
+  focusIssueKey,
+  onConsumedFocusKey,
+}) => {
+  const [config, setConfig] = useState<JiraConfigPublic | null>(() => cachedJiraConfig);
   const [configOpen, setConfigOpen] = useState(false);
 
   // Config form state
-  const [baseUrl, setBaseUrl] = useState('');
-  const [authMode, setAuthMode] = useState<JiraAuthMode>('pat');
-  const [username, setUsername] = useState('');
+  const [baseUrl, setBaseUrl] = useState(() => cachedJiraConfig?.baseUrl || '');
+  const [authMode, setAuthMode] = useState<JiraAuthMode>(
+    () => (cachedJiraConfig?.authMode as JiraAuthMode) || 'pat'
+  );
+  const [username, setUsername] = useState(() => cachedJiraConfig?.username || '');
   const [secretInput, setSecretInput] = useState('');
-  const [ignoreTls, setIgnoreTls] = useState(false);
-  const [apiVersion, setApiVersion] = useState('2');
+  const [ignoreTls, setIgnoreTls] = useState(() => Boolean(cachedJiraConfig?.ignoreTlsErrors));
+  const [apiVersion, setApiVersion] = useState(() => cachedJiraConfig?.apiVersion || '2');
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<JiraConnectionTestResult | null>(null);
 
-  // Issue list & search state
-  const [jql, setJql] = useState(JQL_PRESETS[0].jql);
-  const [issues, setIssues] = useState<JiraIssueSummary[]>([]);
-  const [totalIssues, setTotalIssues] = useState(0);
+  // Issue list & search state（固定僅顯示指派給我的未完成卡片，切換分頁 0ms 秒開快取）
+  const [issues, setIssues] = useState<JiraIssueSummary[]>(() => cachedJiraIssues?.issues ?? []);
+  const [totalIssues, setTotalIssues] = useState(() => cachedJiraIssues?.total ?? 0);
   const [loadingIssues, setLoadingIssues] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
-  const [directKeyInput, setDirectKeyInput] = useState('');
 
-  // Selected issue & detail
+  // Selected issue & detail (預設先看「原描述與留言」，再切右側「整理與上傳」)
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [issueDetail, setIssueDetail] = useState<JiraIssueDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailTab, setDetailTab] = useState<DetailTab>('compose');
+  const [detailTab, setDetailTab] = useState<DetailTab>('view');
+  const [geminiModalOpen, setGeminiModalOpen] = useState(false);
+  const [syncingWork, setSyncingWork] = useState(false);
+  const [lastWorkSyncMsg, setLastWorkSyncMsg] = useState<string | null>(null);
 
   // Local drafts per issue key
-  const [drafts, setDrafts] = useState<Record<string, JiraIssueDraft>>({});
+  const [drafts, setDrafts] = useState<Record<string, JiraIssueDraft>>(
+    () => cachedJiraDrafts ?? {}
+  );
   const [savingDraft, setSavingDraft] = useState(false);
 
   // Upload options
@@ -112,6 +119,12 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
   const [convertMarkdown, setConvertMarkdown] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [confirmReplace, setConfirmReplace] = useState(false);
+
+  // Direct Sub-tasks editor state for the selected Jira card (Plan A: writes back to Jira Description & syncs Calendar)
+  const [editableSubtasks, setEditableSubtasks] = useState<JiraPlanSubtask[]>([]);
+  const [subtasksDirty, setSubtasksDirty] = useState(false);
+  const [newSubtaskInput, setNewSubtaskInput] = useState('');
+  const [savingSubtasks, setSavingSubtasks] = useState(false);
 
   const loadConfigAndDrafts = useCallback(async () => {
     try {
@@ -121,41 +134,76 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
       ]);
       if (cfgRes.ok) {
         const cfg: JiraConfigPublic = await cfgRes.json();
+        cachedJiraConfig = cfg;
         setConfig(cfg);
         setBaseUrl(cfg.baseUrl || '');
         setAuthMode((cfg.authMode as JiraAuthMode) || 'pat');
         setUsername(cfg.username || '');
         setIgnoreTls(Boolean(cfg.ignoreTlsErrors));
         setApiVersion(cfg.apiVersion || '2');
-        if (cfg.defaultJql) setJql(cfg.defaultJql);
         if (!cfg.configured) {
           setConfigOpen(true);
         }
       }
       if (draftRes.ok) {
         const d = (await draftRes.json()) as { drafts?: Record<string, JiraIssueDraft> };
-        setDrafts(d.drafts ?? {});
+        const nextDrafts = d.drafts ?? {};
+        cachedJiraDrafts = nextDrafts;
+        setDrafts(nextDrafts);
       }
     } catch (err) {
       onNotify(err instanceof Error ? `載入 Jira 設定失敗：${err.message}` : '載入設定失敗', true);
     }
   }, [onNotify]);
 
+  const syncIssuesToTodayWork = useCallback(
+    async (fetchedIssues: JiraIssueSummary[], showToast = false) => {
+      if (fetchedIssues.length === 0) return;
+      setSyncingWork(true);
+      try {
+        const res = await fetch('/api/calendar/sync-jira', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            date: getLocalTodayKey(),
+            issues: fetchedIssues,
+          }),
+        });
+        if (!res.ok) return;
+        const result: JiraWorkSyncResult = await res.json();
+        if (result.synced) {
+          setLastWorkSyncMsg(result.message);
+          if (showToast || result.addedCount > 0 || result.completedCount > 0) {
+            onNotify(result.message);
+          }
+        }
+      } catch {
+        // silent background sync failure
+      } finally {
+        setSyncingWork(false);
+      }
+    },
+    [onNotify]
+  );
+
   const fetchIssues = useCallback(
-    async (targetJql?: string) => {
-      const activeJql = (targetJql ?? jql).trim();
+    async (force = false) => {
       setLoadingIssues(true);
       setListError(null);
       try {
+        const forceParam = force ? '&force=1' : '';
         const res = await fetch(
-          `/api/jira/issues?jql=${encodeURIComponent(activeJql)}&maxResults=50`
+          `/api/jira/issues?jql=${encodeURIComponent(ASSIGNED_OPEN_JQL)}&maxResults=60${forceParam}`
         );
         if (!res.ok) {
           throw new Error(await readApiError(res, `HTTP ${res.status}`));
         }
         const data: JiraSearchResponse = await res.json();
+        cachedJiraIssues = { issues: data.issues, total: data.total };
         setIssues(data.issues);
         setTotalIssues(data.total);
+        // 自動嚴格同步 IEINBUIS-* 且 In Progress 至今日工作清單
+        void syncIssuesToTodayWork(data.issues, false);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '拉取 Jira 卡片失敗';
         setListError(msg);
@@ -163,7 +211,7 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
         setLoadingIssues(false);
       }
     },
-    [jql]
+    [syncIssuesToTodayWork]
   );
 
   const fetchIssueDetail = useCallback(
@@ -172,6 +220,34 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
       if (!key) return;
       setSelectedKey(key);
       setConfirmReplace(false);
+
+      // 0ms 即時預渲染：先用快取或列表既有資料顯示卡片描述與 Sub-tasks，背景補載最新留言
+      const cachedDetail = cachedJiraDetails.get(key);
+      const fromList = (cachedJiraIssues?.issues ?? []).find(
+        (i) => i.key.toUpperCase() === key
+      );
+      if (cachedDetail) {
+        setIssueDetail(cachedDetail);
+        setEditableSubtasks(
+          (cachedDetail.issue.subtasks ?? []).map((s) => ({
+            title: s.title,
+            done: s.done,
+            completedAt: s.completedAt ?? null,
+          }))
+        );
+        setSubtasksDirty(false);
+      } else if (fromList) {
+        setIssueDetail({ issue: fromList, comments: [] });
+        setEditableSubtasks(
+          (fromList.subtasks ?? []).map((s) => ({
+            title: s.title,
+            done: s.done,
+            completedAt: s.completedAt ?? null,
+          }))
+        );
+        setSubtasksDirty(false);
+      }
+
       setLoadingDetail(true);
       try {
         const res = await fetch(`/api/jira/issues/${encodeURIComponent(key)}`);
@@ -179,7 +255,17 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
           throw new Error(await readApiError(res, `HTTP ${res.status}`));
         }
         const detail: JiraIssueDetail = await res.json();
+        cachedJiraDetails.set(key, detail);
         setIssueDetail(detail);
+        setEditableSubtasks(
+          (detail.issue.subtasks ?? []).map((s) => ({
+            title: s.title,
+            done: s.done,
+            completedAt: s.completedAt ?? null,
+          }))
+        );
+        setSubtasksDirty(false);
+        setNewSubtaskInput('');
       } catch (err) {
         onNotify(err instanceof Error ? err.message : `讀取 ${key} 失敗`, true);
       } finally {
@@ -189,15 +275,21 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
     [onNotify]
   );
 
+  // 並行發送設定、草稿與清單查詢（消除兩段瀑布等待）
   useEffect(() => {
-    loadConfigAndDrafts();
-  }, [loadConfigAndDrafts]);
-
-  useEffect(() => {
-    if (config?.configured) {
-      fetchIssues(config.defaultJql);
+    void loadConfigAndDrafts();
+    if (!cachedJiraConfig || cachedJiraConfig.configured) {
+      void fetchIssues(false);
     }
-  }, [config?.configured, config?.defaultJql, fetchIssues]);
+  }, [loadConfigAndDrafts, fetchIssues]);
+
+  // 從「月曆紀錄 → 工作清單」點擊「前往 Jira 編輯」跳轉時，自動鎖定開啟該單卡
+  useEffect(() => {
+    if (!focusIssueKey || !config?.configured) return;
+    setDetailTab('view');
+    void fetchIssueDetail(focusIssueKey);
+    onConsumedFocusKey?.();
+  }, [focusIssueKey, config?.configured, fetchIssueDetail, onConsumedFocusKey]);
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -213,7 +305,7 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
           username: username.trim() || null,
           secret: secretInput.trim() || null,
           clearSecret: false,
-          defaultJql: jql.trim() || null,
+          defaultJql: ASSIGNED_OPEN_JQL,
           ignoreTlsErrors: ignoreTls,
           apiVersion,
         }),
@@ -348,75 +440,85 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
     }
   };
 
-  const handleExportToZdoc = async () => {
-    if (!selectedKey) return;
-    const content =
-      currentDraftContent.trim() || issueDetail?.issue.description?.trim() || '（無內容）';
-    try {
-      const res = await fetch(`/api/jira/issues/${encodeURIComponent(selectedKey)}/export-zdoc`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          summary: issueDetail?.issue.summary ?? null,
-          content,
-        }),
-      });
-      if (!res.ok) throw new Error(await readApiError(res, `HTTP ${res.status}`));
-      onNotify(`已匯出至 zdoc/jira/${selectedKey}.md`);
-      onExportedToZdoc?.();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '匯出失敗', true);
+  const existingProjectKeys = useMemo(() => {
+    const keys = new Set<string>(['IEINBUIS']);
+    for (const i of issues) {
+      const p = i.key.split('-')[0];
+      if (p) keys.add(p.toUpperCase());
     }
+    return Array.from(keys);
+  }, [issues]);
+
+  const handleAddSubtaskLocal = () => {
+    const title = newSubtaskInput.trim();
+    if (!title) return;
+    setEditableSubtasks((prev) => [...prev, { title, done: false }]);
+    setNewSubtaskInput('');
+    setSubtasksDirty(true);
   };
 
-  const handleAddToTodayWork = async () => {
-    if (!issueDetail) return;
-    const today = getLocalTodayKey();
-    const month = today.slice(0, 7);
+  const handleSaveSubtasksToJira = async () => {
+    if (!selectedKey) return;
+    setSavingSubtasks(true);
     try {
-      const getRes = await fetch(`/api/calendar?month=${encodeURIComponent(month)}`);
-      if (!getRes.ok) throw new Error(`HTTP ${getRes.status}`);
-      const mData = await getRes.json();
-      const rec = mData.records?.[today];
-      const existingWorks = rec?.workTasks ?? [];
-      if (existingWorks.some((w: { jiraKey?: string | null }) => w.jiraKey === issueDetail.issue.key)) {
-        onNotify(`${issueDetail.issue.key} 已在今日工作清單中`);
-        return;
-      }
-      const nextWork = [
-        ...existingWorks,
-        {
-          id: `wk-jira-${Date.now().toString(36)}`,
-          title: `[${issueDetail.issue.key}] ${issueDetail.issue.summary}`,
-          done: false,
-          priority: issueDetail.issue.priority.toLowerCase().includes('high') ? 'high' : 'medium',
-          estimatedMinutes: null,
-          definitionOfDone: `完成 ${issueDetail.issue.key} 並更新 Jira 進度`,
-          subtasks: [],
-          grillSummary: null,
-          grillTranscript: [],
-          jiraKey: issueDetail.issue.key,
-          createdAt: new Date().toISOString(),
-        },
-      ];
-      const putRes = await fetch(`/api/calendar/${encodeURIComponent(today)}`, {
+      const cleaned = editableSubtasks
+        .map((s) => ({
+          title: s.title.trim(),
+          done: s.done,
+          completedAt: s.done ? s.completedAt || getLocalTodayKey() : null,
+        }))
+        .filter((s) => s.title.length > 0);
+      const res = await fetch(`/api/jira/issues/${encodeURIComponent(selectedKey)}/subtasks`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          breakfast: rec?.breakfast ?? { items: [], time: null },
-          lunch: rec?.lunch ?? { items: [], time: null },
-          dinner: rec?.dinner ?? { items: [], time: null },
-          snack: null,
-          weightKg: rec?.weightKg ?? null,
-          note: '',
-          routineTasks: rec?.routineTasks ?? [],
-          workTasks: nextWork,
+          subtasks: cleaned,
+          syncDate: getLocalTodayKey(),
         }),
       });
-      if (!putRes.ok) throw new Error(await readApiError(putRes, `HTTP ${putRes.status}`));
-      onNotify(`已加入 ${issueDetail.issue.key} 至今日（${today}）工作清單`);
+      if (!res.ok) throw new Error(await readApiError(res, `HTTP ${res.status}`));
+      const updated: JiraIssueDetail = await res.json();
+      cachedJiraDetails.set(selectedKey, updated);
+      setIssueDetail(updated);
+      setEditableSubtasks(
+        (updated.issue.subtasks ?? []).map((s) => ({
+          title: s.title,
+          done: s.done,
+          completedAt: s.completedAt ?? null,
+        }))
+      );
+      setSubtasksDirty(false);
+      // 原地更新本地列表快取，免重撈全部 60 張卡
+      setIssues((prev) => {
+        const next = prev.map((it) => (it.key === updated.issue.key ? updated.issue : it));
+        if (cachedJiraIssues) {
+          cachedJiraIssues = { ...cachedJiraIssues, issues: next };
+        }
+        return next;
+      });
+      onNotify(`已更新 ${selectedKey} 的 Sub-tasks 與完成日期，並同步至月曆工作清單`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '加入工作清單失敗', true);
+      onNotify(err instanceof Error ? `寫回 Sub-tasks 失敗：${err.message}` : '寫回失敗', true);
+    } finally {
+      setSavingSubtasks(false);
+    }
+  };
+
+  const handlePlanExecutedFromGemini = async (resp: ExecuteJiraPlanResponse) => {
+    const firstKey = resp.results.find((r) => r.ok && r.issueKey)?.issueKey ?? null;
+    const calPart = resp.syncedToCalendar ? '，已同步至月曆工作清單' : '';
+    const failPart = resp.failedCount > 0 ? `（${resp.failedCount} 項失敗）` : '';
+    onNotify(
+      resp.succeededCount > 0
+        ? `Implementation Plan 已執行完成：成功 ${resp.succeededCount} 項${failPart}${calPart}`
+        : `Plan 執行失敗：${resp.results[0]?.message || '請檢查 Jira 連線與權限'}`,
+      resp.succeededCount === 0
+    );
+    await fetchIssues();
+    if (firstKey) {
+      await fetchIssueDetail(firstKey);
+    } else if (selectedKey) {
+      await fetchIssueDetail(selectedKey);
     }
   };
 
@@ -444,41 +546,30 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
                 : '尚未連線 Jira'}
             </span>
 
-            <div className="jira-presets">
-              {JQL_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`jira-preset-btn ${jql === p.jql ? 'active' : ''}`}
-                  onClick={() => {
-                    setJql(p.jql);
-                    if (config?.configured) void fetchIssues(p.jql);
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            <span className="jira-scope-badge">指派給我（未完成）</span>
           </div>
 
           <div className="jira-topbar-right">
-            <div className="jira-jump-box">
-              <input
-                type="text"
-                className="ui-input sm"
-                placeholder="指定單號 (PROJ-123)"
-                value={directKeyInput}
-                onChange={(e) => setDirectKeyInput(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                onClick={() => fetchIssueDetail(directKeyInput)}
-                disabled={!directKeyInput.trim() || !config?.configured}
-              >
-                開啟
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => setGeminiModalOpen(true)}
+              title="與 Gemini 討論 → 建立 Implementation Plan（含 Sub-tasks）→ 修改並確認後執行 Jira 建卡／改卡"
+            >
+              <IconSparkle size={13} />
+              詢問 Gemini
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => void syncIssuesToTodayWork(issues, true)}
+              disabled={syncingWork || issues.length === 0}
+              title={lastWorkSyncMsg || '將指派給我的 IEINBUIS-* 進行中卡片同步至今日工作清單'}
+            >
+              <IconBriefcase size={12} />
+              {syncingWork ? '同步中...' : '同步工作清單'}
+            </button>
 
             <button
               type="button"
@@ -492,9 +583,10 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
             <button
               type="button"
               className="btn-icon sm"
-              onClick={() => fetchIssues()}
+              onClick={() => fetchIssues(true)}
               disabled={loadingIssues || !config?.configured}
-              aria-label="重新拉取 Jira 卡片"
+              aria-label="強制重新拉取 Jira 卡片"
+              title="強制向公司 Jira 重新整理最新卡片"
             >
               <IconRefresh size={14} />
             </button>
@@ -586,15 +678,6 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
                 />
               </div>
 
-              <div className="jira-field span-2">
-                <label>預設 JQL 查詢</label>
-                <input
-                  type="text"
-                  className="ui-input sm mono"
-                  value={jql}
-                  onChange={(e) => setJql(e.target.value)}
-                />
-              </div>
             </div>
 
             <div className="jira-config-foot">
@@ -692,9 +775,7 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
           {/* Right: Issue Detail + Organize & Upload */}
           <section className="jira-detail-pane">
             {!selectedKey ? (
-              <div className="jira-empty-detail">
-                從左側選擇一張 Jira 卡片，或於右上角輸入單號開啟
-              </div>
+              <div className="jira-empty-detail">從左側選擇一張指派給我的未完成 Jira 卡片</div>
             ) : loadingDetail && !issueDetail ? (
               <div className="jira-empty-detail">正在載入 {selectedKey}...</div>
             ) : (
@@ -726,36 +807,9 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
                       {issueDetail?.issue.summary || selectedKey}
                     </h2>
                   </div>
-
-                  <div className="jira-detail-actions">
-                    <button
-                      type="button"
-                      className="btn-secondary btn-sm"
-                      onClick={handleAddToTodayWork}
-                      disabled={!issueDetail}
-                    >
-                      <IconBriefcase size={12} />
-                      加到今日工作
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary btn-sm"
-                      onClick={handleExportToZdoc}
-                    >
-                      <IconFileText size={12} />
-                      存成 zdoc
-                    </button>
-                  </div>
                 </div>
 
                 <div className="jira-detail-tabs">
-                  <button
-                    type="button"
-                    className={`jira-dtab ${detailTab === 'compose' ? 'active' : ''}`}
-                    onClick={() => setDetailTab('compose')}
-                  >
-                    整理與上傳
-                  </button>
                   <button
                     type="button"
                     className={`jira-dtab ${detailTab === 'view' ? 'active' : ''}`}
@@ -763,9 +817,207 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
                   >
                     原描述與留言（{issueDetail?.comments.length ?? 0}）
                   </button>
+                  <button
+                    type="button"
+                    className={`jira-dtab ${detailTab === 'compose' ? 'active' : ''}`}
+                    onClick={() => setDetailTab('compose')}
+                  >
+                    整理與上傳
+                  </button>
                 </div>
 
-                {detailTab === 'compose' ? (
+                {detailTab === 'view' ? (
+                  <div className="jira-view-body">
+                    {issueDetail?.issue.relatedIssues && issueDetail.issue.relatedIssues.length > 0 && (
+                      <div className="jira-section-box">
+                        <div className="jira-section-title">
+                          關聯卡片（{issueDetail.issue.relatedIssues.length}）
+                        </div>
+                        <div className="jira-related-list">
+                          {issueDetail.issue.relatedIssues.map((rel) => (
+                            <button
+                              key={`${rel.linkType}-${rel.key}`}
+                              type="button"
+                              className="jira-related-chip"
+                              onClick={() => fetchIssueDetail(rel.key)}
+                            >
+                              <span className="jira-related-type">{rel.linkType}</span>
+                              <strong>[{rel.key}]</strong>
+                              <span>{rel.summary}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Sub-tasks Direct Editor (Writes to Jira Description & Syncs Calendar Work List) */}
+                    <div className="jira-section-box jira-subtasks-box">
+                      <div className="jira-subtasks-head">
+                        <div className="jira-section-title" style={{ margin: 0 }}>
+                          Sub-tasks（
+                          {editableSubtasks.filter((s) => s.done).length} /{' '}
+                          {editableSubtasks.length}
+                          {editableSubtasks.length > 0
+                            ? ` · ${Math.round(
+                                (editableSubtasks.filter((s) => s.done).length /
+                                  editableSubtasks.length) *
+                                  100
+                              )}%`
+                            : ''}
+                          ）
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={handleSaveSubtasksToJira}
+                          disabled={savingSubtasks || !subtasksDirty}
+                        >
+                          <IconSave size={12} />
+                          {savingSubtasks ? '寫回 Jira 中...' : subtasksDirty ? '同步寫回 Jira' : '已與 Jira 一致'}
+                        </button>
+                      </div>
+
+                      {editableSubtasks.length === 0 ? (
+                        <div className="jira-empty sm" style={{ padding: '6px 0' }}>
+                          此卡片尚無 Sub-tasks，可在下方新增或透過「詢問 Gemini」產生 Implementation Plan。
+                        </div>
+                      ) : (
+                        <div className="jira-subtask-list">
+                          {editableSubtasks.map((sub, idx) => (
+                            <div
+                              key={`${selectedKey}-sub-${idx}`}
+                              className={`jira-subtask-row ${sub.done ? 'is-done' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={sub.done}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  const today = getLocalTodayKey();
+                                  setEditableSubtasks((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            done: checked,
+                                            completedAt: checked
+                                              ? item.completedAt || today
+                                              : null,
+                                          }
+                                        : item
+                                    )
+                                  );
+                                  setSubtasksDirty(true);
+                                }}
+                              />
+                              <span
+                                className={`jira-subtask-badge ${sub.done ? 'done' : 'doing'}`}
+                              >
+                                {sub.done ? '[已完成]' : '[進行中]'}
+                              </span>
+                              <input
+                                type="text"
+                                className="jira-subtask-input"
+                                value={sub.title}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditableSubtasks((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, title: val } : item
+                                    )
+                                  );
+                                  setSubtasksDirty(true);
+                                }}
+                              />
+                              {sub.done && (
+                                <input
+                                  type="date"
+                                  className="jira-subtask-date"
+                                  value={sub.completedAt || getLocalTodayKey()}
+                                  title="Sub-task 完成日期（寫入 Jira 並用於區間進度報告）"
+                                  onChange={(e) => {
+                                    const val = e.target.value || getLocalTodayKey();
+                                    setEditableSubtasks((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, completedAt: val } : item
+                                      )
+                                    );
+                                    setSubtasksDirty(true);
+                                  }}
+                                />
+                              )}
+                              <button
+                                type="button"
+                                className="btn-icon sm"
+                                onClick={() => {
+                                  setEditableSubtasks((prev) => prev.filter((_, i) => i !== idx));
+                                  setSubtasksDirty(true);
+                                }}
+                                aria-label="刪除此子任務"
+                                title="刪除此子任務"
+                              >
+                                <IconTrash size={11} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="jira-subtask-add-row">
+                        <input
+                          type="text"
+                          className="ui-input sm"
+                          placeholder="新增 Sub-task（Enter 加入，完成後點「同步寫回 Jira」）"
+                          value={newSubtaskInput}
+                          onChange={(e) => setNewSubtaskInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (isPlainEnter(e)) {
+                              e.preventDefault();
+                              handleAddSubtaskLocal();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={handleAddSubtaskLocal}
+                          disabled={!newSubtaskInput.trim()}
+                        >
+                          <IconPlus size={12} />
+                          新增
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="jira-section-box">
+                      <div className="jira-section-title">Description</div>
+                      <pre className="jira-pre">
+                        {issueDetail?.issue.description?.trim() || '（無描述內容）'}
+                      </pre>
+                    </div>
+
+                    <div className="jira-section-box">
+                      <div className="jira-section-title">
+                        Comments ({issueDetail?.comments.length ?? 0})
+                      </div>
+                      {!issueDetail || issueDetail.comments.length === 0 ? (
+                        <div className="jira-empty sm">尚無留言</div>
+                      ) : (
+                        <div className="jira-comments-list">
+                          {issueDetail.comments.map((c) => (
+                            <div key={c.id} className="jira-comment-card">
+                              <div className="jira-comment-head">
+                                <strong>{c.author}</strong>
+                                <span>{formatDateShort(c.created)}</span>
+                              </div>
+                              <pre className="jira-pre">{c.body}</pre>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
                   <div className="jira-compose-body">
                     <div className="jira-compose-toolbar">
                       <div className="jira-upload-modes">
@@ -864,42 +1116,23 @@ export const JiraView: React.FC<JiraViewProps> = ({ onNotify, onExportedToZdoc }
                       </div>
                     </div>
                   </div>
-                ) : (
-                  <div className="jira-view-body">
-                    <div className="jira-section-box">
-                      <div className="jira-section-title">Description</div>
-                      <pre className="jira-pre">
-                        {issueDetail?.issue.description?.trim() || '（無描述內容）'}
-                      </pre>
-                    </div>
-
-                    <div className="jira-section-box">
-                      <div className="jira-section-title">
-                        Comments ({issueDetail?.comments.length ?? 0})
-                      </div>
-                      {!issueDetail || issueDetail.comments.length === 0 ? (
-                        <div className="jira-empty sm">尚無留言</div>
-                      ) : (
-                        <div className="jira-comments-list">
-                          {issueDetail.comments.map((c) => (
-                            <div key={c.id} className="jira-comment-card">
-                              <div className="jira-comment-head">
-                                <strong>{c.author}</strong>
-                                <span>{formatDateShort(c.created)}</span>
-                              </div>
-                              <pre className="jira-pre">{c.body}</pre>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
                 )}
               </>
             )}
           </section>
         </div>
       </div>
+
+      <JiraGeminiModal
+        open={geminiModalOpen}
+        existingProjectKeys={existingProjectKeys}
+        existingIssues={issues}
+        selectedIssueDetail={issueDetail}
+        jiraConfigured={Boolean(config?.configured)}
+        onClose={() => setGeminiModalOpen(false)}
+        onPlanExecuted={handlePlanExecutedFromGemini}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -8,7 +8,18 @@ export type StaticFileType =
   | 'pdf'
   | 'text';
 
-export type StaticSource = 'workspace' | 'antigravity' | 'conversation' | 'zdoc' | 'remote';
+export type StaticSource =
+  | 'workspace'
+  | 'antigravity'
+  | 'conversation'
+  | 'zdoc'
+  | 'remote'
+  | 'remote-conversations-root'
+  | 'remote-brain-root'
+  | 'remote-zdoc-root'
+  | 'remote-conversation'
+  | 'remote-brain'
+  | 'remote-zdoc';
 
 export type RemoteSourceKind = 'ssh';
 
@@ -419,6 +430,7 @@ export interface WorkSubtask {
   id: string;
   title: string;
   done: boolean;
+  completedAt?: string | null;
 }
 
 export interface GrillMessage {
@@ -438,6 +450,7 @@ export interface WorkTaskItem {
   grillSummary: string | null;
   grillTranscript: GrillMessage[];
   jiraKey?: string | null;
+  jiraStatus?: string | null;
   createdAt: string;
 }
 
@@ -451,6 +464,7 @@ export interface DailyHealthRecord {
   note: string;
   routineTasks: RoutineTaskItem[];
   workTasks: WorkTaskItem[];
+  workRelation?: string;
   updatedAt: string;
 }
 
@@ -496,6 +510,7 @@ export interface UpsertDayRecordRequest {
   note: string;
   routineTasks: RoutineTaskItem[];
   workTasks: WorkTaskItem[];
+  workRelation?: string;
 }
 
 export interface SuggestedWorkTask {
@@ -527,11 +542,25 @@ export interface GeminiConfigPublic {
 }
 
 /* Pikmin Bloom Hub Types */
+export interface PikminSeasonalFlower {
+  id: string;
+  name: string;
+  artKey: string;
+  tag?: string;
+}
+
 export interface PikminFlowerInfo {
   name: string;
   colors: string[];
   bonusNote: string;
   seasonalFlowers: string[];
+  imageUrl?: string;
+  seasonalFlowerItems?: PikminSeasonalFlower[];
+}
+
+export interface PikminEventDetailSection {
+  heading: string;
+  items: string[];
 }
 
 export interface PikminEventInfo {
@@ -545,6 +574,8 @@ export interface PikminEventInfo {
   highlights: string[];
   featuredDecors: string[];
   rewards: string[];
+  imageUrl?: string;
+  detailSections?: PikminEventDetailSection[];
 }
 
 export interface PikminMushroomInfo {
@@ -556,10 +587,12 @@ export interface PikminMushroomInfo {
   drops: string[];
   strongestDecors: string[];
   strategyTips: string[];
+  imageUrl?: string;
 }
 
 export interface PikminDecorEntry {
   id: string;
+  rank?: number | null;
   name: string;
   subtitle: string;
   bonusPowerLabel: string;
@@ -568,6 +601,8 @@ export interface PikminDecorEntry {
   tags: string[];
   owned: boolean;
   note: string;
+  artKey?: string;
+  imageUrl?: string | null;
 }
 
 export interface PikminDecorLayer {
@@ -581,7 +616,18 @@ export interface PikminDecorLayer {
   items: PikminDecorEntry[];
 }
 
+export interface PikminMonthlyBoostItem {
+  id: string;
+  name: string;
+  tier: string;
+  bonusLabel: string;
+  obtainHint: string;
+  artKey: string;
+  imageUrl?: string | null;
+}
+
 export interface PikminHubData {
+  schemaVersion?: number;
   month: string;
   updatedAt: string;
   sourceNote: string;
@@ -589,6 +635,7 @@ export interface PikminHubData {
   events: PikminEventInfo[];
   eventMushrooms: PikminMushroomInfo[];
   decorLayers: PikminDecorLayer[];
+  monthlyBoostPikmin?: PikminMonthlyBoostItem[];
   antigravityRefreshPrompt: string;
 }
 
@@ -623,6 +670,27 @@ export interface JiraCommentItem {
   updated: string;
 }
 
+export interface JiraRelatedIssue {
+  key: string;
+  summary: string;
+  linkType: string;
+}
+
+export interface JiraSubtaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  source?: 'description' | 'jira_native' | string;
+  key?: string | null;
+  completedAt?: string | null;
+}
+
+export interface JiraPlanSubtask {
+  title: string;
+  done: boolean;
+  completedAt?: string | null;
+}
+
 export interface JiraIssueSummary {
   key: string;
   summary: string;
@@ -638,6 +706,95 @@ export interface JiraIssueSummary {
   description: string;
   commentCount: number;
   browseUrl: string;
+  relatedIssues?: JiraRelatedIssue[];
+  subtasks?: JiraSubtaskItem[];
+}
+
+export interface JiraRequiredDateField {
+  fieldId: string;
+  name: string;
+}
+
+export interface JiraProjectCreateMeta {
+  projectKey: string;
+  issueTypes: string[];
+  allowedPriorities: string[];
+  requiredDateFields: JiraRequiredDateField[];
+  defaultFinishEta: string;
+}
+
+export interface JiraPlanAction {
+  kind: 'create_issue' | 'update_issue' | string;
+  issueKey?: string | null;
+  projectKey?: string | null;
+  issueType?: string | null;
+  summary?: string | null;
+  description?: string | null;
+  descriptionMode?: 'keep' | 'append' | 'replace' | string | null;
+  priority?: string | null;
+  finishEta?: string | null;
+  labels?: string[];
+  linkIssueKey?: string | null;
+  comment?: string | null;
+  transitionStatus?: string | null;
+  subtasks: JiraPlanSubtask[];
+  reason?: string;
+}
+
+export interface JiraImplementationPlan {
+  title: string;
+  summary: string;
+  actions: JiraPlanAction[];
+}
+
+export interface JiraGeminiDiscussResponse {
+  mode: 'antigravity_agy' | 'gemini_api' | 'guided_local' | string;
+  model: string;
+  reply: string;
+  phase: 'discuss' | 'plan_ready' | string;
+  plan?: JiraImplementationPlan | null;
+  conversationId?: string | null;
+  warning: string | null;
+}
+
+export interface ExecuteJiraPlanItemResult {
+  kind: string;
+  issueKey: string | null;
+  summary: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface ExecuteJiraPlanResponse {
+  results: ExecuteJiraPlanItemResult[];
+  succeededCount: number;
+  failedCount: number;
+  syncedToCalendar: boolean;
+}
+
+export interface CreateJiraIssueResponse {
+  issue: JiraIssueSummary;
+  transitionedToInProgress: boolean;
+  transitionNote: string | null;
+  linkedIssueKey: string | null;
+  syncedToCalendar: boolean;
+}
+
+export interface BatchCreateJiraIssuesResponse {
+  created: CreateJiraIssueResponse[];
+  failed: Array<{ summary: string; error: string }>;
+  syncedToCalendar: boolean;
+}
+
+export interface JiraWorkSyncResult {
+  synced: boolean;
+  date: string;
+  addedCount: number;
+  completedCount: number;
+  updatedCount: number;
+  inProgressTotal: number;
+  relations: string[];
+  message: string;
 }
 
 export interface JiraIssueDetail {
@@ -657,6 +814,166 @@ export interface JiraIssueDraft {
   updatedAt: string;
 }
 
+/* Google Calendar Integration Types (Antigravity Gemini + MCP Unified) */
+export interface GCalCategory {
+  id: string;
+  summary: string;
+  color: string;
+  primary: boolean;
+  visible: boolean;
+  icsUrl: string | null;
+  remoteCalendarId: string | null;
+  role: 'basic' | 'routine' | 'work' | 'general' | string;
+}
+
+export interface GCalEvent {
+  id: string;
+  calendarId: string;
+  summary: string;
+  date: string;
+  endDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  allDay: boolean;
+  location: string | null;
+  description: string | null;
+  source: 'manual' | 'gcal_plugin' | 'ics' | string;
+  htmlLink: string | null;
+  remoteEventId?: string | null;
+  synced?: boolean;
+}
+
+export interface GCalMonthResponse {
+  month: string;
+  categories: GCalCategory[];
+  events: GCalEvent[];
+  lastSyncedAt: string | null;
+  syncedAccount: string | null;
+  pendingSyncCount: number;
+  antigravityPrompt: string;
+}
+
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  window: '5h' | 'weekly' | string;
+  description: string;
+  remainingFraction: number;
+  remainingPercent: number;
+  resetTime: string | null;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  description: string;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyMcpServerInfo {
+  name: string;
+  status: string;
+  raw: string;
+}
+
+export interface AgyLiveStatus {
+  ok: boolean;
+  signedIn: boolean;
+  driver: string;
+  accountEmail: string | null;
+  message: string;
+  quotaGroups: AgyQuotaGroup[];
+  mcpServers: AgyMcpServerInfo[];
+  checkedAt: string;
+}
+
+export interface McpInstallStatus {
+  installed: boolean;
+  configPath: string;
+  serverName: string;
+  command: string | null;
+  agyCliPath?: string | null;
+  oneClickReady?: boolean;
+  bridgeVersion?: number;
+  binaryMtimeSecs?: number | null;
+  bridgeConnected?: boolean;
+  mcpServers?: AgyMcpServerInfo[];
+}
+
+export interface McpSyncRunResult {
+  ok: boolean;
+  target: string;
+  driver: string;
+  message: string;
+  outputPreview?: string | null;
+  conversationId?: string | null;
+  syncedAt: string;
+}
+
+/* Batch Delete Types (brain & conversations) */
+export interface StaticBatchDeleteResponse {
+  ok: boolean;
+  deleted: string[];
+  failed: Array<{ path: string; error: string }>;
+  deletedCount: number;
+  failedCount: number;
+}
+
+/* Gemini Token Quota / Surplus Types */
+export interface TokenQuotaConfig {
+  fiveHourTokenLimit: number;
+  dailyTokenLimit: number;
+  monthlyTokenLimit: number;
+  contextWindowLimit: number;
+  refreshIntervalSec: number;
+  calibratedRemainingPercent?: number | null;
+  calibratedAt?: string | null;
+  calibratedResetAt?: string | null;
+}
+
+export interface TokenUsageBucket {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  billedTokens: number;
+  requestCount: number;
+}
+
+export interface ModelTokenSummary {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  requestCount: number;
+}
+
+export interface GeminiTokenQuotaResponse {
+  updatedAt: string;
+  refreshIntervalSec: number;
+  nextFiveHourResetAt: string;
+  fiveHourWindowActive: boolean;
+  nextDailyResetAt: string;
+  nextMonthlyResetAt: string;
+  scannedSessions: number;
+  config: TokenQuotaConfig;
+  fiveHour: TokenUsageBucket;
+  today: TokenUsageBucket;
+  month: TokenUsageBucket;
+  allTime: TokenUsageBucket;
+  fiveHourRemainingTokens: number;
+  fiveHourRemainingPercent: number;
+  dailyRemainingTokens: number;
+  dailyRemainingPercent: number;
+  monthlyRemainingTokens: number;
+  monthlyRemainingPercent: number;
+  cacheHitRatePercent: number;
+  status: 'healthy' | 'warning' | 'critical' | string;
+  byModel: ModelTokenSummary[];
+  source?: 'antigravity_live' | 'local_estimate' | string;
+  liveGroups?: AgyQuotaGroup[];
+}
+
 export type PaperTone = 'ivory' | 'sepia' | 'night';
 
 export interface SpeedReadConfig {
@@ -667,4 +984,367 @@ export interface SpeedReadConfig {
   wpm: number;
   pacerPlaying: boolean;
   pacerIndex: number;
+}
+
+/* Calendar Interval Progress Report & Google Slides Integration */
+export interface CalendarReportSubtaskItem {
+  title: string;
+  completedAt: string;
+}
+
+export interface CalendarReportTaskSummary {
+  key: string;
+  title: string;
+  status: string;
+  done: boolean;
+  completionPercent: number;
+  subtaskDone: number;
+  subtaskTotal: number;
+  completedSubtasksInRange: CalendarReportSubtaskItem[];
+  firstDate: string;
+  lastDate: string;
+  activeDays: number;
+  completedDate: string | null;
+  jiraUrl: string | null;
+}
+
+export interface CalendarReportDayEntry {
+  date: string;
+  routineCompleted: number;
+  routineTotal: number;
+  routineItems: string[];
+  workDone: number;
+  workTotal: number;
+  workItems: string[];
+  note: string;
+}
+
+export interface CalendarIntervalReportResponse {
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  recordedDays: number;
+  routineCompletedTotal: number;
+  routineTotalSum: number;
+  completedTasks: CalendarReportTaskSummary[];
+  inProgressTasks: CalendarReportTaskSummary[];
+  dailyLogs: CalendarReportDayEntry[];
+  copyText: string;
+  copyHtml: string;
+  markdown: string;
+  html: string;
+}
+
+export interface SlidesReportHistoryItem {
+  presentationId: string;
+  url: string;
+  title: string;
+  mode: 'create_from_template' | 'update_existing' | string;
+  startDate: string;
+  endDate: string;
+  updatedAt: string;
+}
+
+export interface SlidesReportConfig {
+  templateUrl: string;
+  templateId: string | null;
+  targetFolderName: string | null;
+  recentPresentations: SlidesReportHistoryItem[];
+}
+
+export interface GoogleSlidesReportResult {
+  ok: boolean;
+  mode: string;
+  presentationId: string | null;
+  presentationUrl: string | null;
+  title: string;
+  message: string;
+  outputPreview?: string | null;
+  driver: string;
+}
+
+/* Self-Hosted Corporate GitLab Management */
+export interface GitLabConfigPublic {
+  configured: boolean;
+  baseUrl: string;
+  hasToken: boolean;
+  maskedToken: string | null;
+  ignoreTlsErrors: boolean;
+  defaultGroup: string;
+}
+
+export interface GitLabConnectionTestResult {
+  ok: boolean;
+  username: string | null;
+  name: string | null;
+  email: string | null;
+  message: string;
+}
+
+export interface GitLabProjectSummary {
+  id: number;
+  name: string;
+  pathWithNamespace: string;
+  description: string;
+  defaultBranch: string;
+  webUrl: string;
+  lastActivityAt: string;
+  visibility: string;
+  openIssuesCount: number;
+}
+
+export interface GitLabMergeRequestSummary {
+  id: number;
+  iid: number;
+  projectId: number;
+  projectName: string;
+  title: string;
+  state: string;
+  draft: boolean;
+  sourceBranch: string;
+  targetBranch: string;
+  authorName: string;
+  webUrl: string;
+  updatedAt: string;
+  pipelineStatus: string | null;
+  hasConflicts: boolean;
+  labels: string[];
+}
+
+export interface GitLabPipelineSummary {
+  id: number;
+  iid: number | null;
+  projectId: number;
+  status: string;
+  refName: string;
+  sha: string;
+  webUrl: string;
+  updatedAt: string;
+  source: string;
+}
+
+export interface GitLabIssueSummary {
+  id: number;
+  iid: number;
+  projectId: number;
+  projectName: string;
+  title: string;
+  state: string;
+  authorName: string;
+  webUrl: string;
+  updatedAt: string;
+  labels: string[];
+}
+
+export interface GitLabTodoItem {
+  id: number;
+  actionName: string;
+  targetType: string;
+  targetTitle: string;
+  targetUrl: string;
+  projectName: string;
+  authorName: string;
+  body: string;
+  state: string;
+  createdAt: string;
+}
+
+export interface GitLabEventItem {
+  id: number;
+  actionName: string;
+  targetType: string;
+  targetTitle: string;
+  authorName: string;
+  projectId: number | null;
+  pushRef: string | null;
+  pushCommitTitle: string | null;
+  pushCommitCount: number | null;
+  createdAt: string;
+}
+
+export interface GitLabGroupSummary {
+  id: number;
+  name: string;
+  fullPath: string;
+  description: string;
+  webUrl: string;
+  visibility: string;
+}
+
+export interface GitLabTreeEntry {
+  id: string;
+  name: string;
+  entryType: 'tree' | 'blob' | string;
+  path: string;
+  mode: string;
+}
+
+export interface GitLabBlobContent {
+  path: string;
+  refName: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface GitLabBranchSummary {
+  name: string;
+  default: boolean;
+  protected: boolean;
+  merged: boolean;
+  commitShortId: string;
+  commitTitle: string;
+  commitAuthor: string;
+  committedDate: string;
+  webUrl: string;
+}
+
+export interface GitLabCommitSummary {
+  id: string;
+  shortId: string;
+  title: string;
+  authorName: string;
+  authoredDate: string;
+  webUrl: string;
+}
+
+export interface GitLabJobSummary {
+  id: number;
+  name: string;
+  stage: string;
+  status: string;
+  duration: number | null;
+  webUrl: string;
+  runnerDescription: string | null;
+}
+
+export interface GitLabMrChange {
+  oldPath: string;
+  newPath: string;
+  newFile: boolean;
+  deletedFile: boolean;
+  renamedFile: boolean;
+  diff: string;
+}
+
+export interface GitLabNoteItem {
+  id: number;
+  body: string;
+  authorName: string;
+  authorUsername: string;
+  system: boolean;
+  createdAt: string;
+}
+
+export interface GitLabMrDetail {
+  summary: GitLabMergeRequestSummary;
+  description: string;
+  mergeStatus: string;
+  changesCount: string;
+  changes: GitLabMrChange[];
+  notes: GitLabNoteItem[];
+}
+
+export interface GitLabSnippetSummary {
+  id: number;
+  title: string;
+  fileName: string;
+  description: string;
+  visibility: string;
+  authorName: string;
+  webUrl: string;
+  rawUrl: string;
+  updatedAt: string;
+}
+
+export interface GitLabDashboardSummary {
+  openMrsCount: number;
+  pendingTodosCount: number;
+  openIssuesCount: number;
+  projectsCount: number;
+  groupsCount: number;
+  recentMrs: GitLabMergeRequestSummary[];
+  todos: GitLabTodoItem[];
+  events: GitLabEventItem[];
+  groups: GitLabGroupSummary[];
+}
+
+/* Dynamic Sandbox Custom Tabs ("＋" Gemini Builder) */
+export interface CustomTabManifest {
+  id: string;
+  title: string;
+  icon: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomTabDetail {
+  manifest: CustomTabManifest;
+  html: string;
+  data: unknown;
+}
+
+export interface CustomTabPlan {
+  id?: string | null;
+  title: string;
+  icon: string;
+  description: string;
+  layout: string;
+  dataFields: string[];
+  features: string[];
+  apiEndpoints: string[];
+  previewHtml: string;
+}
+
+export interface CustomTabGeminiDiscussResponse {
+  mode: string;
+  model: string;
+  reply: string;
+  phase: 'discuss' | 'plan_ready' | string;
+  plan?: CustomTabPlan | null;
+  conversationId?: string | null;
+  warning?: string | null;
+}
+
+export interface ExecuteCustomTabPlanResponse {
+  ok: boolean;
+  tab: CustomTabDetail;
+  mode: string;
+  message: string;
+}
+
+export interface WikiTemplatesResponse {
+  wikiFolderName: string;
+  wikiFolderId: string | null;
+  lastWikiSyncedAt: string | null;
+  gemInstructions: string;
+  mobileShortcutText: string;
+  remoteSkillMd: string;
+}
+
+export interface RemoteNodeEvent {
+  timestamp: string;
+  eventType: string;
+  message: string;
+  tool: string | null;
+}
+
+export interface RemoteNodeView {
+  nodeId: string;
+  hostName: string;
+  status: 'running' | 'idle' | 'done' | 'error' | 'stale' | 'offline' | string;
+  health: 'online' | 'stale' | 'offline' | string;
+  currentTask: string;
+  lastTool: string | null;
+  lastHeartbeatAt: string;
+  secondsSinceHeartbeat: number;
+  recentEvents: RemoteNodeEvent[];
+}
+
+export interface RemoteAgentScriptResponse {
+  token: string;
+  maskedToken: string;
+  hubUrl: string;
+  installCommand: string;
+  agentScript: string;
 }

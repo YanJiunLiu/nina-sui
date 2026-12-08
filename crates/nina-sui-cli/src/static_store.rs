@@ -161,6 +161,23 @@ pub struct StaticDeleteResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StaticBatchDeleteFailure {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticBatchDeleteResponse {
+    pub ok: bool,
+    pub deleted: Vec<String>,
+    pub failed: Vec<StaticBatchDeleteFailure>,
+    pub deleted_count: usize,
+    pub failed_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateFolderResponse {
     pub ok: bool,
     pub path: String,
@@ -262,6 +279,8 @@ pub struct StaticStore {
     repo_root: PathBuf,
     fallback_antigravity_home: Option<PathBuf>,
     settings: Arc<RwLock<WorkspaceSettings>>,
+    tree_cache: Arc<RwLock<Option<(std::time::Instant, StaticTreeResponse)>>>,
+    outline_cache: Arc<RwLock<Option<(std::time::Instant, StaticOutlineResponse)>>>,
 }
 
 impl StaticStore {
@@ -279,6 +298,18 @@ impl StaticStore {
             repo_root,
             fallback_antigravity_home: antigravity_home,
             settings: Arc::new(RwLock::new(settings)),
+            tree_cache: Arc::new(RwLock::new(None)),
+            outline_cache: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// 清除記憶體中的目錄樹與書本大綱快取（任何檔案異動或手動刷新時呼叫）
+    pub fn invalidate_cache(&self) {
+        if let Ok(mut g) = self.tree_cache.write() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.outline_cache.write() {
+            *g = None;
         }
     }
 
@@ -307,6 +338,7 @@ impl StaticStore {
             let mut guard = self.settings.write().unwrap();
             *guard = new_settings;
         }
+        self.invalidate_cache();
         Ok(response)
     }
 
@@ -348,8 +380,27 @@ impl StaticStore {
             .unwrap_or(false)
     }
 
-    /// 建立固定類群結構樹（conversations / brain / zdoc/* / 自訂資料夾）
+    /// 建立固定類群結構樹（附 10 秒記憶體快取，大幅加速 Docker VirtioFS 刷新）
     pub fn build_tree(&self) -> StaticTreeResponse {
+        if !cfg!(test) {
+            if let Ok(guard) = self.tree_cache.read() {
+                if let Some((ts, cached)) = guard.as_ref() {
+                    if ts.elapsed() < std::time::Duration::from_secs(10) {
+                        return cached.clone();
+                    }
+                }
+            }
+        }
+        let built = self.build_tree_uncached();
+        if !cfg!(test) {
+            if let Ok(mut guard) = self.tree_cache.write() {
+                *guard = Some((std::time::Instant::now(), built.clone()));
+            }
+        }
+        built
+    }
+
+    fn build_tree_uncached(&self) -> StaticTreeResponse {
         let settings = self.settings();
         let (groups, zdoc_groups, conversations, root_specs) =
             self.collect_all_with(&settings);
@@ -413,8 +464,27 @@ impl StaticStore {
         }
     }
 
-    /// 建立書本目錄大綱（章 = 對話紀錄 / Brain 對話產出 / zdoc 類群，子章節層數 = 1）
+    /// 建立書本目錄大綱（附 10 秒記憶體快取，大幅加速 F5 刷新）
     pub fn build_outline(&self) -> StaticOutlineResponse {
+        if !cfg!(test) {
+            if let Ok(guard) = self.outline_cache.read() {
+                if let Some((ts, cached)) = guard.as_ref() {
+                    if ts.elapsed() < std::time::Duration::from_secs(10) {
+                        return cached.clone();
+                    }
+                }
+            }
+        }
+        let built = self.build_outline_uncached();
+        if !cfg!(test) {
+            if let Ok(mut guard) = self.outline_cache.write() {
+                *guard = Some((std::time::Instant::now(), built.clone()));
+            }
+        }
+        built
+    }
+
+    fn build_outline_uncached(&self) -> StaticOutlineResponse {
         let settings = self.settings();
         let (groups, _zdoc_groups, conversations, root_specs) =
             self.collect_all_with(&settings);
@@ -910,6 +980,51 @@ impl StaticStore {
             path: clean_vpath,
             kind,
         })
+    }
+
+    /// 批量刪除 brain 與 conversations 下的項目（嚴格限制於 brain/* 與 conversations/* 範圍內）
+    pub fn batch_delete_entries(&self, paths: &[String]) -> StaticBatchDeleteResponse {
+        let mut deleted = Vec::new();
+        let mut failed = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for raw in paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                continue;
+            }
+            let normalized = if let Some(rest) = trimmed.strip_prefix("antigravity-brain/") {
+                format!("brain/{rest}")
+            } else {
+                trimmed.to_string()
+            };
+            let allowed = (normalized.starts_with("brain/") && normalized != "brain/")
+                || (normalized.starts_with("conversations/") && normalized != "conversations/");
+            if !allowed {
+                failed.push(StaticBatchDeleteFailure {
+                    path: trimmed.to_string(),
+                    error: "批量刪除僅限於 brain 或 conversations 目錄下的子項目".to_string(),
+                });
+                continue;
+            }
+            match self.delete_entry(&normalized) {
+                Ok(resp) => deleted.push(resp.path),
+                Err(err) => failed.push(StaticBatchDeleteFailure {
+                    path: trimmed.to_string(),
+                    error: err.to_string(),
+                }),
+            }
+        }
+
+        let deleted_count = deleted.len();
+        let failed_count = failed.len();
+        StaticBatchDeleteResponse {
+            ok: failed_count == 0,
+            deleted,
+            failed,
+            deleted_count,
+            failed_count,
+        }
     }
 
     /// 重新命名靜態檔案或資料夾（同步更新類群指派並套用安全路徑檢查）

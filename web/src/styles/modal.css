@@ -26,6 +26,14 @@
   overflow: hidden;
 }
 
+/* 固定設定視窗寬高，避免切換 4 個設定分頁時視窗忽大忽小 */
+.modal-card.settings-modal {
+  width: min(760px, 92vw);
+  max-width: 760px;
+  height: min(660px, 84vh);
+  max-height: 84vh;
+}
+
 .modal-head {
   display: flex;
   align-items: flex-start;

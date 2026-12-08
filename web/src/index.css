@@ -4,7 +4,9 @@
 @import './styles/tree.css';
 @import './styles/book.css';
 @import './styles/calendar.css';
+@import './styles/gitlab.css';
 @import './styles/pikmin.css';
 @import './styles/jira.css';
+@import './styles/custom-tabs.css';
 @import './styles/live.css';
 @import './styles/modal.css';

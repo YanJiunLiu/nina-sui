@@ -145,6 +145,8 @@ pub struct WorkSubtask {
     pub title: String,
     #[serde(default)]
     pub done: bool,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -179,6 +181,8 @@ pub struct WorkTaskItem {
     #[serde(default)]
     pub jira_key: Option<String>,
     #[serde(default)]
+    pub jira_status: Option<String>,
+    #[serde(default)]
     pub created_at: String,
 }
 
@@ -203,7 +207,11 @@ pub struct DailyRecord {
     #[serde(default)]
     pub work_tasks: Vec<WorkTaskItem>,
     #[serde(default)]
+    pub work_relation: String,
+    #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub gcal_synced_at: Option<String>,
 }
 
 /// 向後相容型別別名
@@ -221,6 +229,7 @@ impl DailyRecord {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         self.note = self.note.trim().to_string();
+        self.work_relation = self.work_relation.trim().to_string();
 
         let mut cleaned_routines = Vec::with_capacity(self.routine_tasks.len());
         for (idx, mut item) in self.routine_tasks.drain(..).enumerate() {
@@ -423,6 +432,8 @@ pub struct UpsertDayRecordRequest {
     pub routine_tasks: Vec<RoutineTaskItem>,
     #[serde(default)]
     pub work_tasks: Vec<WorkTaskItem>,
+    #[serde(default)]
+    pub work_relation: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -537,7 +548,7 @@ fn load_gemini_config(repo_root: &Path) -> GeminiLocalConfig {
     cfg
 }
 
-fn resolve_gemini_credentials(
+pub(crate) fn resolve_gemini_credentials(
     repo_root: &Path,
     override_key: Option<&str>,
     override_model: Option<&str>,
@@ -649,6 +660,7 @@ pub fn get_month_records(
     let mut routine_total = 0usize;
     let mut work_completed = 0usize;
     let mut work_total = 0usize;
+    let mut work_progress_sum = 0.0f64;
 
     for (k, rec) in &store.records {
         if k.starts_with(&prefix) {
@@ -665,8 +677,13 @@ pub fn get_month_records(
             }
             routine_total += rec.routine_tasks.len();
             routine_completed += rec.routine_tasks.iter().filter(|t| t.done).count();
-            work_total += rec.work_tasks.len();
-            work_completed += rec.work_tasks.iter().filter(|t| t.done).count();
+            for w in &rec.work_tasks {
+                work_total += 1;
+                if w.done {
+                    work_progress_sum += 1.0;
+                    work_completed += 1;
+                }
+            }
             records.insert(k.clone(), rec.clone());
         }
     }
@@ -704,7 +721,7 @@ pub fn get_month_records(
     };
 
     let work_completion_rate = if work_total > 0 {
-        Some(round1((work_completed as f64 / work_total as f64) * 100.0))
+        Some(round1((work_progress_sum / work_total as f64) * 100.0))
     } else {
         None
     };
@@ -771,12 +788,15 @@ pub fn upsert_day_record(
         note: req.note,
         routine_tasks: req.routine_tasks,
         work_tasks: req.work_tasks,
+        work_relation: req.work_relation,
         updated_at: Utc::now().to_rfc3339(),
+        gcal_synced_at: None,
     };
     record.normalize();
 
     store.records.insert(date_key, record.clone());
     save_store(repo_root, &store).map_err(|e| format!("儲存月曆紀錄失敗：{e}"))?;
+    crate::gcal::upsert_nina_daily_gcal_events(repo_root, &record);
     Ok(record)
 }
 
@@ -818,6 +838,1090 @@ pub fn delete_day_record(repo_root: &Path, date: &str) -> Result<bool, String> {
         save_store(repo_root, &store).map_err(|e| format!("刪除月曆紀錄失敗：{e}"))?;
     }
     Ok(existed)
+}
+
+pub fn list_all_daily_records(repo_root: &Path) -> BTreeMap<String, DailyRecord> {
+    load_store(repo_root).records
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarReportSubtaskItem {
+    pub title: String,
+    pub completed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarReportTaskSummary {
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    pub done: bool,
+    pub completion_percent: u8,
+    pub subtask_done: usize,
+    pub subtask_total: usize,
+    #[serde(default)]
+    pub completed_subtasks_in_range: Vec<CalendarReportSubtaskItem>,
+    pub first_date: String,
+    pub last_date: String,
+    pub active_days: usize,
+    pub completed_date: Option<String>,
+    pub jira_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarReportDayEntry {
+    pub date: String,
+    pub routine_completed: usize,
+    pub routine_total: usize,
+    pub routine_items: Vec<String>,
+    pub work_done: usize,
+    pub work_total: usize,
+    pub work_items: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarIntervalReportResponse {
+    pub start_date: String,
+    pub end_date: String,
+    pub total_days: usize,
+    pub recorded_days: usize,
+    pub routine_completed_total: usize,
+    pub routine_total_sum: usize,
+    pub completed_tasks: Vec<CalendarReportTaskSummary>,
+    pub in_progress_tasks: Vec<CalendarReportTaskSummary>,
+    pub daily_logs: Vec<CalendarReportDayEntry>,
+    pub copy_text: String,
+    pub copy_html: String,
+    pub markdown: String,
+    pub html: String,
+}
+
+fn escape_html_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn short_md_date(ymd: &str) -> String {
+    if ymd.len() >= 10 {
+        format!("{}/{}", &ymd[5..7], &ymd[8..10])
+    } else {
+        ymd.to_string()
+    }
+}
+
+pub fn build_calendar_interval_report(
+    repo_root: &Path,
+    start_date: &str,
+    end_date: &str,
+) -> Result<CalendarIntervalReportResponse, String> {
+    let start_key = validate_date_key(start_date)?;
+    let end_key = validate_date_key(end_date)?;
+    let start_nd = NaiveDate::parse_from_str(&start_key, "%Y-%m-%d").map_err(|e| e.to_string())?;
+    let end_nd = NaiveDate::parse_from_str(&end_key, "%Y-%m-%d").map_err(|e| e.to_string())?;
+    if end_nd < start_nd {
+        return Err("結束日期不可早於開始日期".to_string());
+    }
+    let total_days = ((end_nd - start_nd).num_days() + 1).max(1) as usize;
+
+    let store = load_store(repo_root);
+    let jira_base = crate::jira::load_jira_config(repo_root)
+        .base_url
+        .trim_end_matches('/')
+        .to_string();
+
+    struct AggTask {
+        key: String,
+        title: String,
+        status: String,
+        done: bool,
+        first_date: String,
+        last_date: String,
+        dates: std::collections::BTreeSet<String>,
+        completed_date: Option<String>,
+        latest_subtasks: Vec<WorkSubtask>,
+        subtask_done_dates: BTreeMap<String, (String, String)>,
+    }
+
+    let mut task_map: BTreeMap<String, AggTask> = BTreeMap::new();
+    let mut daily_logs: Vec<CalendarReportDayEntry> = Vec::new();
+    let mut routine_completed_total = 0usize;
+    let mut routine_total_sum = 0usize;
+
+    for (date, rec) in &store.records {
+        if date < &start_key || date > &end_key {
+            continue;
+        }
+        let r_done = rec.routine_tasks.iter().filter(|t| t.done).count();
+        let r_total = rec.routine_tasks.len();
+        routine_completed_total += r_done;
+        routine_total_sum += r_total;
+
+        let routine_items: Vec<String> = rec
+            .routine_tasks
+            .iter()
+            .map(|t| format!("{} {}", if t.done { "✓" } else { "○" }, t.title))
+            .collect();
+
+        let w_done = rec.work_tasks.iter().filter(|w| w.done).count();
+        let w_total = rec.work_tasks.len();
+        let work_items: Vec<String> = rec
+            .work_tasks
+            .iter()
+            .map(|w| {
+                let st = w.jira_status.as_deref().unwrap_or(if w.done { "Done" } else { "In Progress" });
+                format!("{} {} ({st})", if w.done { "✓" } else { "○" }, w.title)
+            })
+            .collect();
+
+        for w in &rec.work_tasks {
+            let task_key = w
+                .jira_key
+                .as_deref()
+                .map(|k| k.trim().to_uppercase())
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| w.title.trim().to_string());
+            if task_key.is_empty() {
+                continue;
+            }
+            let status_label = w
+                .jira_status
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if w.done { "Done" } else { "In Progress" })
+                .to_string();
+
+            let entry = task_map.entry(task_key.clone()).or_insert_with(|| AggTask {
+                key: task_key.clone(),
+                title: w.title.clone(),
+                status: status_label.clone(),
+                done: w.done,
+                first_date: date.clone(),
+                last_date: date.clone(),
+                dates: std::collections::BTreeSet::new(),
+                completed_date: if w.done { Some(date.clone()) } else { None },
+                latest_subtasks: w.subtasks.clone(),
+                subtask_done_dates: BTreeMap::new(),
+            });
+            entry.dates.insert(date.clone());
+            if date < &entry.first_date {
+                entry.first_date = date.clone();
+            }
+            if date >= &entry.last_date {
+                entry.last_date = date.clone();
+                entry.title = w.title.clone();
+                entry.status = status_label;
+                entry.latest_subtasks = w.subtasks.clone();
+            }
+            if w.done {
+                entry.done = true;
+                if entry.completed_date.is_none() || entry.completed_date.as_deref() < Some(date.as_str()) {
+                    entry.completed_date = Some(date.clone());
+                }
+            }
+            for sub in &w.subtasks {
+                if !sub.done || sub.title.trim().is_empty() {
+                    continue;
+                }
+                let done_on = sub
+                    .completed_at
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| s.len() == 10)
+                    .unwrap_or(date.as_str());
+                if done_on >= start_key.as_str() && done_on <= end_key.as_str() {
+                    let norm = sub.title.trim().to_lowercase();
+                    entry
+                        .subtask_done_dates
+                        .entry(norm)
+                        .or_insert_with(|| (sub.title.trim().to_string(), done_on.to_string()));
+                }
+            }
+        }
+
+        daily_logs.push(CalendarReportDayEntry {
+            date: date.clone(),
+            routine_completed: r_done,
+            routine_total: r_total,
+            routine_items,
+            work_done: w_done,
+            work_total: w_total,
+            work_items,
+            note: rec.note.clone(),
+        });
+    }
+
+    let mut completed_tasks = Vec::new();
+    let mut in_progress_tasks = Vec::new();
+    for (_, agg) in task_map {
+        let jira_url = if !jira_base.is_empty()
+            && agg.key.contains('-')
+            && agg.key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            Some(format!("{jira_base}/browse/{}", agg.key))
+        } else {
+            None
+        };
+        let subtask_total = agg.latest_subtasks.len();
+        let subtask_done = agg.latest_subtasks.iter().filter(|s| s.done).count();
+        let completion_percent: u8 = if agg.done {
+            100
+        } else if subtask_total > 0 {
+            ((subtask_done as f64 / subtask_total as f64) * 100.0).round() as u8
+        } else {
+            0
+        };
+        let latest_done_set: std::collections::HashSet<String> = agg
+            .latest_subtasks
+            .iter()
+            .filter(|s| s.done)
+            .map(|s| s.title.trim().to_lowercase())
+            .collect();
+        let mut completed_subtasks_in_range: Vec<CalendarReportSubtaskItem> = agg
+            .subtask_done_dates
+            .into_iter()
+            .filter(|(k, _)| latest_done_set.is_empty() || latest_done_set.contains(k))
+            .map(|(_, (title, completed_at))| CalendarReportSubtaskItem {
+                title,
+                completed_at,
+            })
+            .collect();
+        completed_subtasks_in_range.sort_by(|a, b| {
+            a.completed_at
+                .cmp(&b.completed_at)
+                .then_with(|| a.title.cmp(&b.title))
+        });
+
+        let summary = CalendarReportTaskSummary {
+            key: agg.key,
+            title: agg.title,
+            status: agg.status,
+            done: agg.done,
+            completion_percent,
+            subtask_done,
+            subtask_total,
+            completed_subtasks_in_range,
+            first_date: agg.first_date,
+            last_date: agg.last_date,
+            active_days: agg.dates.len(),
+            completed_date: agg.completed_date,
+            jira_url,
+        };
+        if summary.done {
+            completed_tasks.push(summary);
+        } else {
+            in_progress_tasks.push(summary);
+        }
+    }
+
+    completed_tasks.sort_by(|a, b| b.completed_date.cmp(&a.completed_date).then_with(|| a.key.cmp(&b.key)));
+    in_progress_tasks.sort_by(|a, b| {
+        b.completion_percent
+            .cmp(&a.completion_percent)
+            .then_with(|| b.active_days.cmp(&a.active_days))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    // 組合「複製清單」格式（每個主任務完成率 + 該時間區間內已完成的 sub-task 條列）
+    let mut copy_lines: Vec<String> = Vec::new();
+    let mut copy_html_lines: Vec<String> = Vec::new();
+    let all_ordered: Vec<&CalendarReportTaskSummary> = completed_tasks
+        .iter()
+        .chain(in_progress_tasks.iter())
+        .collect();
+    for t in &all_ordered {
+        let clean_title = t.title.trim_start_matches(&format!("[{}]", t.key)).trim();
+        let head_plain = if t.title.to_uppercase().contains(&format!("[{}]", t.key)) {
+            t.title.clone()
+        } else {
+            format!("[{}] {}", t.key, t.title)
+        };
+        copy_lines.push(format!("● {head_plain} ({}%)", t.completion_percent));
+
+        let head_html = if let Some(ref url) = t.jira_url {
+            format!(
+                "● <a href=\"{}\">[{}]</a> {} ({}%)",
+                escape_html_text(url),
+                escape_html_text(&t.key),
+                escape_html_text(clean_title),
+                t.completion_percent
+            )
+        } else {
+            format!("● {} ({}%)", escape_html_text(&head_plain), t.completion_percent)
+        };
+        copy_html_lines.push(format!("<div>{head_html}</div>"));
+
+        for sub in &t.completed_subtasks_in_range {
+            let sd = short_md_date(&sub.completed_at);
+            copy_lines.push(format!("  - [已完成 {sd}] {}", sub.title));
+            copy_html_lines.push(format!(
+                "<div style=\"padding-left:16px;\">- [已完成 {}] {}</div>",
+                escape_html_text(&sd),
+                escape_html_text(&sub.title)
+            ));
+        }
+    }
+    let copy_text = copy_lines.join("\n");
+    let copy_html = format!("<div>{}</div>", copy_html_lines.join(""));
+
+    // 組合 Markdown 報告（同時供 Google 簡報產生使用）
+    let mut md = Vec::new();
+    md.push(format!("# 工作進度報告（{start_key} ～ {end_key}）"));
+    md.push(String::new());
+    md.push(format!(
+        "- 統計區間：{start_key} ～ {end_key}（已紀錄 {} 天）｜已完成 {} 項｜推進中 {} 項",
+        daily_logs.len(),
+        completed_tasks.len(),
+        in_progress_tasks.len()
+    ));
+    md.push(String::new());
+
+    md.push("## 一、已完成項目".to_string());
+    if completed_tasks.is_empty() {
+        md.push("- （無）".to_string());
+    } else {
+        for t in &completed_tasks {
+            let clean_title = t.title.trim_start_matches(&format!("[{}]", t.key)).trim();
+            let label = if let Some(ref url) = t.jira_url {
+                format!("[{}]({}) {}", t.key, url, clean_title)
+            } else {
+                t.title.clone()
+            };
+            let done_date = t.completed_date.as_deref().unwrap_or(&t.last_date);
+            md.push(format!("- {label}（{}% · 完成 {done_date}）", t.completion_percent));
+            for sub in &t.completed_subtasks_in_range {
+                md.push(format!("  - [已完成 {}] {}", short_md_date(&sub.completed_at), sub.title));
+            }
+        }
+    }
+    md.push(String::new());
+
+    md.push("## 二、持續推進中項目".to_string());
+    if in_progress_tasks.is_empty() {
+        md.push("- （無）".to_string());
+    } else {
+        for t in &in_progress_tasks {
+            let clean_title = t.title.trim_start_matches(&format!("[{}]", t.key)).trim();
+            let label = if let Some(ref url) = t.jira_url {
+                format!("[{}]({}) {}", t.key, url, clean_title)
+            } else {
+                t.title.clone()
+            };
+            md.push(format!("- {label}（{}% · {}）", t.completion_percent, t.status));
+            for sub in &t.completed_subtasks_in_range {
+                md.push(format!("  - [已完成 {}] {}", short_md_date(&sub.completed_at), sub.title));
+            }
+        }
+    }
+    let markdown = md.join("\n");
+    let html = copy_html.clone();
+
+    Ok(CalendarIntervalReportResponse {
+        start_date: start_key,
+        end_date: end_key,
+        total_days,
+        recorded_days: daily_logs.len(),
+        routine_completed_total,
+        routine_total_sum,
+        completed_tasks,
+        in_progress_tasks,
+        daily_logs,
+        copy_text,
+        copy_html,
+        markdown,
+        html,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesReportHistoryItem {
+    pub presentation_id: String,
+    pub url: String,
+    pub title: String,
+    pub mode: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesReportConfig {
+    #[serde(default)]
+    pub template_url: String,
+    #[serde(default)]
+    pub template_id: Option<String>,
+    #[serde(default)]
+    pub target_folder_name: Option<String>,
+    #[serde(default)]
+    pub recent_presentations: Vec<SlidesReportHistoryItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSlidesReportConfigRequest {
+    pub template_url: String,
+    #[serde(default)]
+    pub target_folder_name: Option<String>,
+}
+
+pub fn slides_report_config_path(repo_root: &Path) -> PathBuf {
+    repo_root.join(".nina-sui").join("slides_report_config.json")
+}
+
+/// 從 Google Slides URL 或純 Presentation ID 抽取簡報 ID
+pub fn extract_google_slides_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(idx) = trimmed.find("/presentation/d/") {
+        let rest = &trimmed[idx + "/presentation/d/".len()..];
+        let id: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if id.len() >= 10 {
+            return Some(id);
+        }
+    }
+    if !trimmed.contains('/')
+        && trimmed.len() >= 15
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+pub fn load_slides_report_config(repo_root: &Path) -> SlidesReportConfig {
+    let path = slides_report_config_path(repo_root);
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => return SlidesReportConfig::default(),
+    };
+    let mut cfg: SlidesReportConfig = serde_json::from_str(&raw).unwrap_or_default();
+    if cfg.template_id.is_none() && !cfg.template_url.is_empty() {
+        cfg.template_id = extract_google_slides_id(&cfg.template_url);
+    }
+    cfg
+}
+
+pub fn save_slides_report_config(
+    repo_root: &Path,
+    req: UpdateSlidesReportConfigRequest,
+) -> Result<SlidesReportConfig, String> {
+    let mut cfg = load_slides_report_config(repo_root);
+    let trimmed_url = req.template_url.trim().to_string();
+    if trimmed_url.is_empty() {
+        cfg.template_url.clear();
+        cfg.template_id = None;
+    } else {
+        let id = extract_google_slides_id(&trimmed_url)
+            .ok_or_else(|| "無法從網址解析 Google 簡報 ID（格式應為 https://docs.google.com/presentation/d/<ID>/edit）".to_string())?;
+        cfg.template_url = trimmed_url;
+        cfg.template_id = Some(id);
+    }
+    cfg.target_folder_name = req
+        .target_folder_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let path = slides_report_config_path(repo_root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建立設定目錄失敗：{e}"))?;
+    }
+    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化簡報設定失敗：{e}"))?;
+    fs::write(&path, json).map_err(|e| format!("儲存簡報設定失敗：{e}"))?;
+    Ok(cfg)
+}
+
+pub fn record_slides_report_history(
+    repo_root: &Path,
+    item: SlidesReportHistoryItem,
+) -> Result<SlidesReportConfig, String> {
+    let mut cfg = load_slides_report_config(repo_root);
+    cfg.recent_presentations
+        .retain(|x| x.presentation_id != item.presentation_id);
+    cfg.recent_presentations.insert(0, item);
+    cfg.recent_presentations.truncate(15);
+
+    let path = slides_report_config_path(repo_root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建立設定目錄失敗：{e}"))?;
+    }
+    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化簡報紀錄失敗：{e}"))?;
+    fs::write(&path, json).map_err(|e| format!("儲存簡報紀錄失敗：{e}"))?;
+    Ok(cfg)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraWorkSyncResult {
+    pub synced: bool,
+    pub date: String,
+    pub added_count: usize,
+    pub completed_count: usize,
+    pub updated_count: usize,
+    pub in_progress_total: usize,
+    pub relations: Vec<String>,
+    pub message: String,
+}
+
+fn is_jira_issue_done(status: &str, status_category: &str) -> bool {
+    let cat = status_category.trim().to_lowercase();
+    if cat == "done" {
+        return true;
+    }
+    let st = status.trim().to_lowercase();
+    matches!(
+        st.as_str(),
+        "done" | "closed" | "resolved" | "complete" | "completed" | "完成" | "已完成" | "已解決" | "結案"
+    )
+}
+
+fn is_jira_issue_in_progress(status: &str, status_category: &str) -> bool {
+    if is_jira_issue_done(status, status_category) {
+        return false;
+    }
+    let cat = status_category.trim().to_lowercase();
+    if cat == "indeterminate" {
+        return true;
+    }
+    let st = status.trim().to_lowercase();
+    st.contains("in progress")
+        || st.contains("progress")
+        || st.contains("進行中")
+        || st.contains("開發中")
+        || st.contains("doing")
+}
+
+pub const WORK_LIST_JIRA_PREFIX: &str = "IEINBUIS-";
+
+fn is_target_work_list_jira_key(key: &str) -> bool {
+    key.trim().to_uppercase().starts_with(WORK_LIST_JIRA_PREFIX)
+}
+
+fn build_work_task_from_jira_issue(
+    issue: &crate::jira::JiraIssueSummary,
+    key_upper: &str,
+) -> WorkTaskItem {
+    let summary_trimmed = issue.summary.trim();
+    let title = if summary_trimmed
+        .to_uppercase()
+        .starts_with(&format!("[{key_upper}]"))
+    {
+        summary_trimmed.to_string()
+    } else {
+        format!("[{key_upper}]{summary_trimmed}")
+    };
+    let prio_lower = issue.priority.to_lowercase();
+    let priority = if prio_lower.contains("high")
+        || prio_lower.contains("crit")
+        || prio_lower.contains("block")
+        || prio_lower.contains("urgent")
+    {
+        "high".to_string()
+    } else if prio_lower.contains("low") {
+        "low".to_string()
+    } else {
+        "medium".to_string()
+    };
+    let subtasks: Vec<WorkSubtask> = issue
+        .subtasks
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.title.trim().is_empty())
+        .map(|(idx, s)| WorkSubtask {
+            id: if s.id.trim().is_empty() {
+                format!("sub-{}-{}", key_upper.to_lowercase(), idx + 1)
+            } else {
+                s.id.clone()
+            },
+            title: s.title.trim().to_string(),
+            done: s.done,
+            completed_at: if s.done { s.completed_at.clone() } else { None },
+        })
+        .collect();
+
+    WorkTaskItem {
+        id: format!("wk-jira-{}", key_upper.to_lowercase()),
+        title,
+        done: false,
+        priority,
+        estimated_minutes: None,
+        definition_of_done: String::new(),
+        subtasks,
+        grill_summary: None,
+        grill_transcript: Vec::new(),
+        jira_key: Some(key_upper.to_string()),
+        jira_status: Some(issue.status.clone()),
+        created_at: Utc::now().to_rfc3339(),
+    }
+}
+
+/// 單張新建 Jira 卡片追加至指定日期的工作清單（僅限 IEINBUIS-* 且 In Progress，不影響既有清單其他項目）
+pub fn append_jira_issue_to_day(
+    repo_root: &Path,
+    date: &str,
+    issue: &crate::jira::JiraIssueSummary,
+) -> Result<bool, String> {
+    let key_upper = issue.key.trim().to_uppercase();
+    if !is_target_work_list_jira_key(&key_upper)
+        || !is_jira_issue_in_progress(&issue.status, &issue.status_category)
+    {
+        return Ok(false);
+    }
+    let date_key = validate_date_key(date)?;
+    let mut store = load_store(repo_root);
+    let templates_snapshot = store.routine_templates.clone();
+    let rec = store
+        .records
+        .entry(date_key.clone())
+        .or_insert_with(|| DailyRecord {
+            date: date_key.clone(),
+            breakfast: MealEntry::default(),
+            lunch: MealEntry::default(),
+            dinner: MealEntry::default(),
+            snack: None,
+            weight_kg: None,
+            note: String::new(),
+            routine_tasks: templates_snapshot
+                .iter()
+                .filter(|t| t.enabled)
+                .enumerate()
+                .map(|(i, t)| RoutineTaskItem {
+                    id: format!("rt-auto-{}", i + 1),
+                    template_id: Some(t.id.clone()),
+                    title: t.title.clone(),
+                    category: t.category.clone(),
+                    done: false,
+                })
+                .collect(),
+            work_tasks: Vec::new(),
+            work_relation: String::new(),
+            updated_at: Utc::now().to_rfc3339(),
+            gcal_synced_at: None,
+        });
+
+    let exists = rec.work_tasks.iter().any(|w| {
+        w.jira_key
+            .as_deref()
+            .map(|k| k.eq_ignore_ascii_case(&key_upper))
+            .unwrap_or(false)
+    });
+    if !exists {
+        rec.work_tasks
+            .push(build_work_task_from_jira_issue(issue, &key_upper));
+    }
+    for rel in &issue.related_issues {
+        let rk = rel.key.trim().to_uppercase();
+        if rk.is_empty() {
+            continue;
+        }
+        let formatted = if rel.summary.trim().is_empty() {
+            format!("[{rk}]")
+        } else {
+            format!("[{rk}] {}", rel.summary.trim())
+        };
+        if !rec.work_relation.to_uppercase().contains(&format!("[{rk}]")) {
+            if rec.work_relation.trim().is_empty() {
+                rec.work_relation = formatted;
+            } else {
+                rec.work_relation = format!("{}、{formatted}", rec.work_relation.trim());
+            }
+        }
+    }
+    rec.updated_at = Utc::now().to_rfc3339();
+    rec.normalize();
+    save_store(repo_root, &store).map_err(|e| format!("同步 Jira 至月曆失敗：{e}"))?;
+    Ok(true)
+}
+
+/// 合併子任務完成日期：優先使用 Jira 傳回的明確日期，否則繼承前一次本地快照已記錄的日期，若新變為已完成則補記當日
+fn merge_subtask_completion_dates(
+    prev_subs: &[WorkSubtask],
+    incoming: &mut [WorkSubtask],
+    fallback_date: &str,
+) {
+    let prev_map: std::collections::HashMap<String, Option<String>> = prev_subs
+        .iter()
+        .filter(|s| s.done)
+        .map(|s| (s.title.trim().to_lowercase(), s.completed_at.clone()))
+        .collect();
+    for sub in incoming.iter_mut() {
+        if !sub.done {
+            sub.completed_at = None;
+            continue;
+        }
+        if sub.completed_at.is_some() {
+            continue;
+        }
+        let norm = sub.title.trim().to_lowercase();
+        if let Some(prev_date) = prev_map.get(&norm).and_then(|d| d.clone()) {
+            sub.completed_at = Some(prev_date);
+        } else {
+            sub.completed_at = Some(fallback_date.to_string());
+        }
+    }
+}
+
+/// 單張 Jira 卡片原地快速同步至指定日期工作清單（不需重撈全部 60 張卡，專供 Sub-tasks 寫回後 <1ms 更新）
+pub fn sync_single_jira_issue_to_day(
+    repo_root: &Path,
+    date: &str,
+    issue: &crate::jira::JiraIssueSummary,
+) -> Result<bool, String> {
+    let key_upper = issue.key.trim().to_uppercase();
+    if !is_target_work_list_jira_key(&key_upper) {
+        return Ok(false);
+    }
+    let is_ip = is_jira_issue_in_progress(&issue.status, &issue.status_category);
+    let is_done = is_jira_issue_done(&issue.status, &issue.status_category);
+    if !is_ip && !is_done {
+        return Ok(false);
+    }
+    let date_key = validate_date_key(date)?;
+    let mut store = load_store(repo_root);
+    let templates_snapshot = store.routine_templates.clone();
+    let rec = store
+        .records
+        .entry(date_key.clone())
+        .or_insert_with(|| DailyRecord {
+            date: date_key.clone(),
+            breakfast: MealEntry::default(),
+            lunch: MealEntry::default(),
+            dinner: MealEntry::default(),
+            snack: None,
+            weight_kg: None,
+            note: String::new(),
+            routine_tasks: templates_snapshot
+                .iter()
+                .filter(|t| t.enabled)
+                .enumerate()
+                .map(|(i, t)| RoutineTaskItem {
+                    id: format!("rt-auto-{}", i + 1),
+                    template_id: Some(t.id.clone()),
+                    title: t.title.clone(),
+                    category: t.category.clone(),
+                    done: false,
+                })
+                .collect(),
+            work_tasks: Vec::new(),
+            work_relation: String::new(),
+            updated_at: Utc::now().to_rfc3339(),
+            gcal_synced_at: None,
+        });
+
+    let mut fresh = build_work_task_from_jira_issue(issue, &key_upper);
+    fresh.done = is_done;
+
+    if let Some(pos) = rec.work_tasks.iter().position(|w| {
+        w.jira_key
+            .as_deref()
+            .map(|k| k.eq_ignore_ascii_case(&key_upper))
+            .unwrap_or(false)
+            || w.title.to_uppercase().contains(&format!("[{key_upper}]"))
+    }) {
+        let prev_subs = rec.work_tasks[pos].subtasks.clone();
+        merge_subtask_completion_dates(&prev_subs, &mut fresh.subtasks, &date_key);
+        let item = &mut rec.work_tasks[pos];
+        item.title = fresh.title;
+        item.done = is_done;
+        item.jira_status = Some(issue.status.clone());
+        item.subtasks = fresh.subtasks;
+    } else if is_ip {
+        merge_subtask_completion_dates(&[], &mut fresh.subtasks, &date_key);
+        rec.work_tasks.push(fresh);
+    } else {
+        return Ok(false);
+    }
+
+    rec.updated_at = Utc::now().to_rfc3339();
+    rec.normalize();
+    let snap = rec.clone();
+    save_store(repo_root, &store).map_err(|e| format!("同步單張 Jira 至月曆失敗：{e}"))?;
+    crate::gcal::upsert_nina_daily_gcal_events(repo_root, &snap);
+    Ok(true)
+}
+
+/// 嚴格同步 Jira 工作清單：僅保留指派給我、IEINBUIS-* 且狀態為 In Progress 的卡片與其關聯
+pub fn sync_jira_issues_to_day(
+    repo_root: &Path,
+    date: &str,
+    issues: &[crate::jira::JiraIssueSummary],
+) -> Result<JiraWorkSyncResult, String> {
+    let date_key = validate_date_key(date)?;
+    let mut store = load_store(repo_root);
+
+    let templates_snapshot = store.routine_templates.clone();
+    let rec = store
+        .records
+        .entry(date_key.clone())
+        .or_insert_with(|| DailyRecord {
+            date: date_key.clone(),
+            breakfast: MealEntry::default(),
+            lunch: MealEntry::default(),
+            dinner: MealEntry::default(),
+            snack: None,
+            weight_kg: None,
+            note: String::new(),
+            routine_tasks: templates_snapshot
+                .iter()
+                .filter(|t| t.enabled)
+                .enumerate()
+                .map(|(i, t)| RoutineTaskItem {
+                    id: format!("rt-auto-{}", i + 1),
+                    template_id: Some(t.id.clone()),
+                    title: t.title.clone(),
+                    category: t.category.clone(),
+                    done: false,
+                })
+                .collect(),
+            work_tasks: Vec::new(),
+            work_relation: String::new(),
+            updated_at: Utc::now().to_rfc3339(),
+            gcal_synced_at: None,
+        });
+
+    let mut added_count = 0usize;
+    let mut completed_count = 0usize;
+    let mut updated_count = 0usize;
+    let mut relation_entries: Vec<String> = Vec::new();
+    let mut changed = false;
+
+    // 篩選 IEINBUIS-* 卡片：區分「進行中」與「已完成（保留當日快照或今日完成者）」
+    let mut in_progress_issues: Vec<(&crate::jira::JiraIssueSummary, String)> = Vec::new();
+    let mut done_issues_map: std::collections::HashMap<String, &crate::jira::JiraIssueSummary> =
+        std::collections::HashMap::new();
+
+    for issue in issues {
+        let key_upper = issue.key.trim().to_uppercase();
+        if !is_target_work_list_jira_key(&key_upper) {
+            continue;
+        }
+        if is_jira_issue_in_progress(&issue.status, &issue.status_category) {
+            in_progress_issues.push((issue, key_upper));
+        } else if is_jira_issue_done(&issue.status, &issue.status_category) {
+            done_issues_map.insert(key_upper, issue);
+        }
+    }
+
+    let in_progress_total = in_progress_issues.len();
+    let active_key_set: std::collections::HashSet<String> = in_progress_issues
+        .iter()
+        .map(|(_, k)| k.clone())
+        .collect();
+
+    // 收集進行中與當日相關目標卡片的關聯單號
+    for (issue, _) in &in_progress_issues {
+        for rel in &issue.related_issues {
+            let rk = rel.key.trim().to_uppercase();
+            if rk.is_empty() {
+                continue;
+            }
+            let formatted = if rel.summary.trim().is_empty() {
+                format!("[{rk}]")
+            } else {
+                format!("[{rk}] {}", rel.summary.trim())
+            };
+            if !relation_entries
+                .iter()
+                .any(|r| r.to_uppercase().contains(&format!("[{rk}]")))
+            {
+                relation_entries.push(formatted);
+            }
+        }
+    }
+
+    // 僅移除非 IEINBUIS-* 的雜項；已存在於該日工作清單的 IEINBUIS-* 卡片若已轉 Done，保留並標記 done=true（確保區間進度報告完整！）
+    rec.work_tasks.retain(|w| {
+        if let Some(ref k) = w.jira_key {
+            is_target_work_list_jira_key(k)
+        } else {
+            w.title.to_uppercase().contains(&format!("[{WORK_LIST_JIRA_PREFIX}"))
+        }
+    });
+
+    for item in &mut rec.work_tasks {
+        let key_upper = item
+            .jira_key
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        if key_upper.is_empty() || active_key_set.contains(&key_upper) {
+            continue;
+        }
+        if let Some(done_iss) = done_issues_map.get(&key_upper) {
+            if !item.done {
+                item.done = true;
+                completed_count += 1;
+                changed = true;
+            }
+            if item.jira_status.as_deref() != Some(done_iss.status.as_str()) {
+                item.jira_status = Some(done_iss.status.clone());
+                changed = true;
+            }
+        } else if !item.done {
+            // 不再屬於進行中（例如 Jira 剛轉為 Done 且未出現在 Unresolved 查詢內）→ 保留於當日快照並標記已完成
+            item.done = true;
+            item.jira_status = Some("Done".to_string());
+            completed_count += 1;
+            changed = true;
+        }
+    }
+
+    // 若有「今天內（updated 以 date_key 開頭）剛轉為 Done」的 IEINBUIS-* 卡片尚未列入，補納入當日已完成項目
+    for (done_key, done_iss) in &done_issues_map {
+        if !done_iss.updated.starts_with(&date_key) {
+            continue;
+        }
+        let exists = rec.work_tasks.iter().any(|w| {
+            w.jira_key
+                .as_deref()
+                .map(|k| k.eq_ignore_ascii_case(done_key))
+                .unwrap_or(false)
+        });
+        if !exists {
+            let mut item = build_work_task_from_jira_issue(done_iss, done_key);
+            item.done = true;
+            rec.work_tasks.push(item);
+            completed_count += 1;
+            changed = true;
+        }
+    }
+
+    // 新增或更新所有 IEINBUIS-* In Progress 卡片
+    for (issue, key_upper) in &in_progress_issues {
+        let existing_pos = rec.work_tasks.iter().position(|w| {
+            w.jira_key
+                .as_deref()
+                .map(|k| k.eq_ignore_ascii_case(key_upper))
+                .unwrap_or(false)
+                || w.title.to_uppercase().contains(&format!("[{key_upper}]"))
+        });
+
+        let mut fresh = build_work_task_from_jira_issue(issue, key_upper);
+        if let Some(pos) = existing_pos {
+            let prev_subs = rec.work_tasks[pos].subtasks.clone();
+            merge_subtask_completion_dates(&prev_subs, &mut fresh.subtasks, &date_key);
+            let item = &mut rec.work_tasks[pos];
+            if item.jira_key.as_deref() != Some(key_upper.as_str()) {
+                item.jira_key = Some(key_upper.clone());
+                changed = true;
+            }
+            if item.jira_status.as_deref() != Some(issue.status.as_str()) {
+                item.jira_status = Some(issue.status.clone());
+                updated_count += 1;
+                changed = true;
+            }
+            if item.title != fresh.title {
+                item.title = fresh.title;
+                updated_count += 1;
+                changed = true;
+            }
+            if item.done {
+                item.done = false;
+                updated_count += 1;
+                changed = true;
+            }
+            let subs_changed = item.subtasks.len() != fresh.subtasks.len()
+                || item
+                    .subtasks
+                    .iter()
+                    .zip(fresh.subtasks.iter())
+                    .any(|(a, b)| {
+                        a.title != b.title || a.done != b.done || a.completed_at != b.completed_at
+                    });
+            if subs_changed {
+                item.subtasks = fresh.subtasks;
+                updated_count += 1;
+                changed = true;
+            }
+        } else {
+            merge_subtask_completion_dates(&[], &mut fresh.subtasks, &date_key);
+            rec.work_tasks.push(fresh);
+            added_count += 1;
+            changed = true;
+        }
+    }
+
+    // 以目前進行中 IEINBUIS-* 卡片的關聯單號同步更新 work_relation
+    let next_relation = relation_entries.join("、");
+    if rec.work_relation.trim() != next_relation {
+        rec.work_relation = next_relation;
+        changed = true;
+    }
+
+    if changed {
+        rec.updated_at = Utc::now().to_rfc3339();
+        rec.normalize();
+        let rec_snapshot = rec.clone();
+        save_store(repo_root, &store).map_err(|e| format!("同步 Jira 至月曆失敗：{e}"))?;
+        crate::gcal::upsert_nina_daily_gcal_events(repo_root, &rec_snapshot);
+    } else {
+        let rec_snapshot = rec.clone();
+        crate::gcal::upsert_nina_daily_gcal_events(repo_root, &rec_snapshot);
+    }
+
+    let message = if added_count == 0 && completed_count == 0 && updated_count == 0 {
+        format!("Jira 工作清單已是最新（IEINBUIS-* 進行中 {in_progress_total} 張）")
+    } else {
+        format!(
+            "已同步 Jira（IEINBUIS-* 進行中 {in_progress_total} 張：新增 {added_count}、移除／完成 {completed_count}）"
+        )
+    };
+
+    Ok(JiraWorkSyncResult {
+        synced: true,
+        date: date_key,
+        added_count,
+        completed_count,
+        updated_count,
+        in_progress_total,
+        relations: relation_entries,
+        message,
+    })
+}
+
+pub fn mark_daily_records_gcal_synced(
+    repo_root: &Path,
+    dates: &[String],
+) -> Result<usize, String> {
+    let mut store = load_store(repo_root);
+    let now = Utc::now().to_rfc3339();
+    let mut count = 0usize;
+    if dates.is_empty() {
+        for rec in store.records.values_mut() {
+            if rec.gcal_synced_at.is_none() {
+                rec.gcal_synced_at = Some(now.clone());
+                count += 1;
+            }
+        }
+    } else {
+        for d in dates {
+            if let Some(rec) = store.records.get_mut(d.trim()) {
+                rec.gcal_synced_at = Some(now.clone());
+                count += 1;
+            }
+        }
+    }
+    save_store(repo_root, &store).map_err(|e| format!("更新同步狀態失敗：{e}"))?;
+    Ok(count)
 }
 
 fn build_antigravity_grill_prompt(req: &GrillWorkTaskRequest) -> String {
@@ -1318,15 +2422,19 @@ mod tests {
                         id: "s1".to_string(),
                         title: "撰寫 FoodItem 結構".to_string(),
                         done: true,
+                        completed_at: Some("2026-12-01".to_string()),
                     }],
                     grill_summary: Some("已確認向後相容與 kcal 加總".to_string()),
                     grill_transcript: vec![],
                     jira_key: Some("NINA-101".to_string()),
+                    jira_status: None,
                     created_at: String::new(),
                 }],
+                work_relation: "[NINA-100][Feature] Calendar".to_string(),
             },
         )
         .unwrap();
+        assert_eq!(r1.work_relation, "[NINA-100][Feature] Calendar");
         assert_eq!(r1.weight_kg, Some(65.4));
         assert_eq!(r1.breakfast.items.len(), 2);
         assert_eq!(r1.breakfast.total_calories(), 320);

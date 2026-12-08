@@ -384,6 +384,37 @@ export const IconTrophy: React.FC<IconProps> = (p) => (
   </BaseIcon>
 );
 
+export const IconEye: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  </BaseIcon>
+);
+
+export const IconEyeOff: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+    <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+    <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  </BaseIcon>
+);
+
+export const IconGitLab: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M22.65 14.39L12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51A.42.42 0 0 1 4.82 2a.43.43 0 0 1 .58 0 .42.42 0 0 1 .11.18l2.44 7.49h8.1l2.44-7.51A.42.42 0 0 1 18.6 2a.43.43 0 0 1 .58 0 .42.42 0 0 1 .11.18l2.44 7.51L23 13.45a.84.84 0 0 1-.35.94z" />
+  </BaseIcon>
+);
+
+export const IconPresentation: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <rect x="2" y="3" width="20" height="14" rx="2" />
+    <line x1="8" y1="21" x2="16" y2="21" />
+    <line x1="12" y1="17" x2="12" y2="21" />
+    <path d="M7 11l3-3 2 2 5-5" />
+  </BaseIcon>
+);
+
 export const FileTypeIcon: React.FC<{ fileType: StaticFileType | null; size?: number }> = ({
   fileType,
   size = 15,

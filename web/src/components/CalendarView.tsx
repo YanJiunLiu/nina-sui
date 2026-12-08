@@ -1,53 +1,171 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  CalendarIntervalReportResponse,
   CalendarMonthResponse,
   DailyHealthRecord,
-  FoodItem,
+  GCalCategory,
+  GCalEvent,
+  GCalMonthResponse,
+  GoogleSlidesReportResult,
+  JiraConfigPublic,
+  JiraWorkSyncResult,
+  McpInstallStatus,
+  McpSyncRunResult,
   MealEntry,
   RoutineTaskItem,
   RoutineTemplate,
+  SlidesReportConfig,
   UpsertDayRecordRequest,
-  WeightPoint,
   WorkTaskItem,
 } from '../types/companion';
-import { GeminiGrillModal } from './GeminiGrillModal';
+import { getTaiwanHoliday, isWeekendDateKey } from '../utils/taiwanHolidays';
+import { isPlainEnter } from '../utils/ime';
 import {
   IconArrowLeft,
   IconArrowRight,
   IconBriefcase,
   IconCheck,
   IconCheckSquare,
-  IconChevronDown,
-  IconChevronRight,
+  IconCloud,
+  IconCopy,
+  IconExternal,
   IconPlus,
+  IconPresentation,
   IconRefresh,
   IconSave,
   IconSettings,
-  IconSparkle,
   IconTrash,
-  IconUser,
+  IconX,
 } from './Icons';
 
 interface CalendarViewProps {
   onNotify: (message: string, isError?: boolean) => void;
+  onOpenJiraIssue?: (issueKey?: string | null) => void;
 }
 
-type EditorSection = 'basic' | 'routine' | 'work';
-type MealKey = 'breakfast' | 'lunch' | 'dinner';
+type EditorSection = 'routine' | 'work';
 
-interface DayDraft {
-  weightInput: string;
-  breakfast: MealEntry;
-  lunch: MealEntry;
-  dinner: MealEntry;
-  routineTasks: RoutineTaskItem[];
-  workTasks: WorkTaskItem[];
-  newFoodDrafts: Record<MealKey, { name: string; calories: string }>;
-  dirty: boolean;
-}
-
-const DRAFT_STORAGE_KEY = 'nina-sui:calendar-drafts:v1';
+const WORK_JIRA_PREFIX = 'IEINBUIS-';
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+const TAG_COLOR_SWATCHES = [
+  '#1a73e8',
+  '#0b8043',
+  '#d50000',
+  '#8e24aa',
+  '#f97316',
+  '#0891b2',
+  '#d97706',
+  '#475569',
+];
+
+function isTargetJiraWork(task: WorkTaskItem): boolean {
+  const key = (task.jiraKey ?? '').trim().toUpperCase();
+  const titleUpper = task.title.trim().toUpperCase();
+  return key.startsWith(WORK_JIRA_PREFIX) || titleUpper.includes(`[${WORK_JIRA_PREFIX}`);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function linkifyJiraKeysHtml(text: string, jiraBaseUrl: string): string {
+  const cleanBase = jiraBaseUrl.trim().replace(/\/+$/, '');
+  const escaped = escapeHtml(text);
+  if (!cleanBase) return escaped;
+  return escaped.replace(/\[(IEINBUIS-\d+)\]/gi, (_match, key: string) => {
+    const upperKey = key.toUpperCase();
+    const href = `${cleanBase}/browse/${encodeURIComponent(upperKey)}`;
+    return `<a href="${escapeHtml(href)}">[${upperKey}]</a>`;
+  });
+}
+
+function formatFlatWorkHead(task: WorkTaskItem): string {
+  const title = task.title.trim();
+  const jira = task.jiraKey?.trim();
+  const hasJiraInTitle = Boolean(
+    jira && title.toUpperCase().includes(`[${jira.toUpperCase()}]`)
+  );
+  const base = jira && !hasJiraInTitle ? `[${jira}]${title}` : title;
+  return base.replace(/\s*-\s*\d+%\s*$/, '').trim();
+}
+
+function computeTaskPercent(task: WorkTaskItem): number {
+  if (task.done) return 100;
+  const subs = task.subtasks ?? [];
+  if (subs.length === 0) return 0;
+  const doneCnt = subs.filter((s) => s.done).length;
+  return Math.round((doneCnt / subs.length) * 100);
+}
+
+function shortMd(ymd: string): string {
+  return ymd.length >= 10 ? `${ymd.slice(5, 7)}/${ymd.slice(8, 10)}` : ymd;
+}
+
+function getCompletedSubtasksForDate(task: WorkTaskItem, dateKey: string) {
+  return (task.subtasks ?? []).filter((s) => {
+    if (!s.done || !s.title.trim()) return false;
+    // 若有明確完成日，篩選落在當日者；若舊資料尚未標註完成日，保留顯示以免遺漏
+    return !s.completedAt || s.completedAt === dateKey;
+  });
+}
+
+function formatWorkListForCopy(
+  tasks: WorkTaskItem[],
+  relation: string,
+  dateKey: string
+): string {
+  const lines: string[] = [];
+  for (const task of tasks) {
+    if (!task.title.trim()) continue;
+    const head = formatFlatWorkHead(task);
+    const pct = computeTaskPercent(task);
+    lines.push(`● ${head} (${pct}%)`);
+    for (const sub of getCompletedSubtasksForDate(task, dateKey)) {
+      const sd = shortMd(sub.completedAt || dateKey);
+      lines.push(`  - [已完成 ${sd}] ${sub.title.trim()}`);
+    }
+  }
+  const rel = relation.trim();
+  if (rel) {
+    if (lines.length > 0) lines.push('');
+    lines.push(rel.startsWith('關聯：') || rel.startsWith('關聯:') ? rel : `關聯：${rel}`);
+  }
+  return lines.join('\n');
+}
+
+function formatWorkListHtmlForCopy(
+  tasks: WorkTaskItem[],
+  relation: string,
+  jiraBaseUrl: string,
+  dateKey: string
+): string {
+  const lines: string[] = [];
+  for (const task of tasks) {
+    if (!task.title.trim()) continue;
+    const head = formatFlatWorkHead(task);
+    const pct = computeTaskPercent(task);
+    lines.push(`<div>● ${linkifyJiraKeysHtml(head, jiraBaseUrl)} (${pct}%)</div>`);
+    for (const sub of getCompletedSubtasksForDate(task, dateKey)) {
+      const sd = shortMd(sub.completedAt || dateKey);
+      lines.push(
+        `<div style="padding-left:16px;">- [已完成 ${escapeHtml(sd)}] ${escapeHtml(sub.title.trim())}</div>`
+      );
+    }
+  }
+  const rel = relation.trim();
+  if (rel) {
+    if (lines.length > 0) lines.push('<br/>');
+    const relLine =
+      rel.startsWith('關聯：') || rel.startsWith('關聯:') ? rel : `關聯：${rel}`;
+    lines.push(`<div>${linkifyJiraKeysHtml(relLine, jiraBaseUrl)}</div>`);
+  }
+  return `<div>${lines.join('')}</div>`;
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -78,6 +196,28 @@ function shiftDate(dateKey: string, deltaDays: number): string {
   return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
 }
 
+function getWeekBounds(dateKey: string, weekOffset = 0): { start: string; end: string } {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + weekOffset * 7);
+  const dow = dt.getDay();
+  const mondayDelta = dow === 0 ? -6 : 1 - dow;
+  const mon = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + mondayDelta);
+  const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+  return {
+    start: `${mon.getFullYear()}-${pad2(mon.getMonth() + 1)}-${pad2(mon.getDate())}`,
+    end: `${sun.getFullYear()}-${pad2(sun.getMonth() + 1)}-${pad2(sun.getDate())}`,
+  };
+}
+
+function getMonthBounds(monthKey: string): { start: string; end: string } {
+  const [y, m] = monthKey.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    start: `${monthKey}-01`,
+    end: `${monthKey}-${pad2(lastDay)}`,
+  };
+}
+
 function formatDateHeading(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
@@ -94,52 +234,6 @@ function emptyMeal(): MealEntry {
   return { items: [], time: null };
 }
 
-function emptyNewFoodDrafts(): Record<MealKey, { name: string; calories: string }> {
-  return {
-    breakfast: { name: '', calories: '' },
-    lunch: { name: '', calories: '' },
-    dinner: { name: '', calories: '' },
-  };
-}
-
-function normalizeMealEntry(meal?: MealEntry | null, prefix = 'm'): MealEntry {
-  if (!meal) return emptyMeal();
-  const items: FoodItem[] = Array.isArray(meal.items)
-    ? meal.items.map((it, idx) => ({
-        id: it.id || `${prefix}-${idx + 1}`,
-        name: it.name ?? '',
-        calories: it.calories ?? null,
-        note: it.note ?? null,
-      }))
-    : [];
-  if (items.length === 0 && (meal.content?.trim() || meal.calories != null)) {
-    items.push({
-      id: `${prefix}-legacy`,
-      name: meal.content?.trim() || '餐點',
-      calories: meal.calories ?? null,
-      note: null,
-    });
-  }
-  return {
-    items,
-    time: meal.time ?? null,
-  };
-}
-
-function mealTotalCalories(meal?: MealEntry | null): number {
-  if (!meal) return 0;
-  if (Array.isArray(meal.items) && meal.items.length > 0) {
-    return meal.items.reduce((acc, it) => acc + (it.calories ?? 0), 0);
-  }
-  return meal.calories ?? 0;
-}
-
-function mealHasData(meal?: MealEntry | null): boolean {
-  if (!meal) return false;
-  if (Array.isArray(meal.items) && meal.items.length > 0) return true;
-  return Boolean(meal.content?.trim() || meal.calories != null);
-}
-
 function hydrateRoutinesFromTemplates(templates: RoutineTemplate[]): RoutineTaskItem[] {
   return templates
     .filter((t) => t.enabled)
@@ -150,56 +244,6 @@ function hydrateRoutinesFromTemplates(templates: RoutineTemplate[]): RoutineTask
       category: t.category ?? null,
       done: false,
     }));
-}
-
-function buildDraftFromServer(
-  rec: DailyHealthRecord | undefined,
-  templates: RoutineTemplate[]
-): DayDraft {
-  if (rec) {
-    return {
-      weightInput: rec.weightKg != null ? String(rec.weightKg) : '',
-      breakfast: normalizeMealEntry(rec.breakfast, 'b'),
-      lunch: normalizeMealEntry(rec.lunch, 'l'),
-      dinner: normalizeMealEntry(rec.dinner, 'd'),
-      routineTasks:
-        rec.routineTasks && rec.routineTasks.length > 0
-          ? rec.routineTasks
-          : hydrateRoutinesFromTemplates(templates),
-      workTasks: rec.workTasks ?? [],
-      newFoodDrafts: emptyNewFoodDrafts(),
-      dirty: false,
-    };
-  }
-  return {
-    weightInput: '',
-    breakfast: emptyMeal(),
-    lunch: emptyMeal(),
-    dinner: emptyMeal(),
-    routineTasks: hydrateRoutinesFromTemplates(templates),
-    workTasks: [],
-    newFoodDrafts: emptyNewFoodDrafts(),
-    dirty: false,
-  };
-}
-
-function loadDraftsFromStorage(): Record<string, DayDraft> {
-  try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, DayDraft>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveDraftsToStorage(drafts: Record<string, DayDraft>) {
-  try {
-    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 function buildCalendarGrid(monthKey: string): Array<{
@@ -247,109 +291,21 @@ function buildCalendarGrid(monthKey: string): Array<{
   return cells;
 }
 
-const WeightTrendChart: React.FC<{ series: WeightPoint[] }> = ({ series }) => {
-  if (series.length < 2) return null;
-
-  const width = 560;
-  const height = 100;
-  const padX = 28;
-  const padY = 18;
-  const values = series.map((p) => p.weightKg);
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const span = Math.max(0.5, maxVal - minVal);
-  const yMin = minVal - span * 0.15;
-  const yMax = maxVal + span * 0.15;
-
-  const coords = series.map((pt, idx) => {
-    const x =
-      series.length === 1
-        ? width / 2
-        : padX + (idx / (series.length - 1)) * (width - padX * 2);
-    const y =
-      height - padY - ((pt.weightKg - yMin) / (yMax - yMin)) * (height - padY * 2);
-    return { x, y, pt };
-  });
-
-  const linePath = coords
-    .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(' ');
-  const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(height - padY).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - padY).toFixed(1)} Z`;
-
-  return (
-    <div className="cal-chart-card">
-      <div className="cal-chart-head">
-        <span className="cal-chart-title">體重趨勢</span>
-        <span className="cal-chart-range">
-          {minVal.toFixed(1)} – {maxVal.toFixed(1)} kg
-        </span>
-      </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="cal-chart-svg"
-        role="img"
-        aria-label="體重趨勢圖"
-      >
-        <defs>
-          <linearGradient id="calWeightGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--brand)" stopOpacity="0.24" />
-            <stop offset="100%" stopColor="var(--brand)" stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
-        <path d={areaPath} fill="url(#calWeightGrad)" />
-        <path
-          d={linePath}
-          fill="none"
-          stroke="var(--brand)"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {coords.map(({ x, y, pt }) => (
-          <g key={pt.date}>
-            <circle cx={x} cy={y} r="3.6" fill="var(--bg-surface)" stroke="var(--brand)" strokeWidth="2" />
-          </g>
-        ))}
-        <text x={coords[0].x} y={height - 3} fontSize="10" fill="var(--ink-3)" textAnchor="start">
-          {series[0].date.slice(5)} ({series[0].weightKg.toFixed(1)})
-        </text>
-        <text
-          x={coords[coords.length - 1].x}
-          y={height - 3}
-          fontSize="10"
-          fill="var(--ink-2)"
-          fontWeight="600"
-          textAnchor="end"
-        >
-          {series[series.length - 1].date.slice(5)} ({series[series.length - 1].weightKg.toFixed(1)})
-        </text>
-      </svg>
-    </div>
-  );
-};
-
-export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
+export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJiraIssue }) => {
   const todayKey = useMemo(() => getLocalTodayKey(), []);
   const [currentMonth, setCurrentMonth] = useState<string>(() => monthKeyOf(todayKey));
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
   const [monthData, setMonthData] = useState<CalendarMonthResponse | null>(null);
+  const [gcalData, setGcalData] = useState<GCalMonthResponse | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<McpInstallStatus | null>(null);
+  const [installingMcp, setInstallingMcp] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
-  const [editorSection, setEditorSection] = useState<EditorSection>('basic');
+  const [editorSection, setEditorSection] = useState<EditorSection>('work');
+  const [jiraBaseUrl, setJiraBaseUrl] = useState<string>('');
+  const autoSeededTodayRef = useRef<string | null>(null);
 
-  // Per-date local draft cache (survives switching dates & tabs)
-  const [draftsByDate, setDraftsByDate] = useState<Record<string, DayDraft>>(() =>
-    loadDraftsFromStorage()
-  );
-
-  // Sync draft cache to localStorage
-  useEffect(() => {
-    saveDraftsToStorage(draftsByDate);
-  }, [draftsByDate]);
-
-  // Global routine template manager state
+  // Routine template manager state
   const [newDayRoutineTitle, setNewDayRoutineTitle] = useState('');
   const [templatePanelOpen, setTemplatePanelOpen] = useState(false);
   const [templateDrafts, setTemplateDrafts] = useState<RoutineTemplate[]>([]);
@@ -357,19 +313,82 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
   const [newTemplateCategory, setNewTemplateCategory] = useState('');
   const [savingTemplates, setSavingTemplates] = useState(false);
 
-  // Work task UI state
-  const [expandedWorkIds, setExpandedWorkIds] = useState<Record<string, boolean>>({});
-  const [grillOpen, setGrillOpen] = useState(false);
+  // Work list state
+  const [copiedWorkList, setCopiedWorkList] = useState(false);
+  const [syncingJira, setSyncingJira] = useState(false);
+
+  // Unified Google Calendar category tags (add / delete / toggle)
+  const [hiddenCatIds, setHiddenCatIds] = useState<Record<string, boolean>>({});
+  const [tagEditorOpen, setTagEditorOpen] = useState(false);
+  const [newTagName, setNewTagName] = useState('');
+  const [newTagColor, setNewTagColor] = useState(TAG_COLOR_SWATCHES[0]);
+  const [savingTag, setSavingTag] = useState(false);
+  const [syncingGcal, setSyncingGcal] = useState(false);
+
+  // Interval Progress Report + Google Slides Modal state
+  const defaultWeek = useMemo(() => getWeekBounds(todayKey, 0), [todayKey]);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportTab, setReportTab] = useState<'summary' | 'slides'>('summary');
+  const [reportStart, setReportStart] = useState(defaultWeek.start);
+  const [reportEnd, setReportEnd] = useState(defaultWeek.end);
+  const [reportData, setReportData] = useState<CalendarIntervalReportResponse | null>(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [slidesConfig, setSlidesConfig] = useState<SlidesReportConfig | null>(null);
+  const [editingTemplateUrl, setEditingTemplateUrl] = useState(false);
+  const [templateUrlInput, setTemplateUrlInput] = useState('');
+  const [templateFolderInput, setTemplateFolderInput] = useState('');
+  const [savingSlidesCfg, setSavingSlidesCfg] = useState(false);
+  const [slidesMode, setSlidesMode] = useState<'create_from_template' | 'update_existing'>(
+    'create_from_template'
+  );
+  const [slidesTitleInput, setSlidesTitleInput] = useState('');
+  const [existingSlidesUrlInput, setExistingSlidesUrlInput] = useState('');
+  const [slidesExtraInput, setSlidesExtraInput] = useState('');
+  const [runningSlides, setRunningSlides] = useState(false);
+  const [slidesResult, setSlidesResult] = useState<GoogleSlidesReportResult | null>(null);
+
+  useEffect(() => {
+    fetch('/api/jira/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg: JiraConfigPublic | null) => {
+        if (cfg?.baseUrl) {
+          setJiraBaseUrl(cfg.baseUrl.trim().replace(/\/+$/, ''));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshGcalOnly = useCallback(async (month: string) => {
+    try {
+      const gcalRes = await fetch(`/api/gcal?month=${encodeURIComponent(month)}`);
+      if (gcalRes.ok) {
+        setGcalData(await gcalRes.json());
+      }
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }, []);
 
   const loadMonth = useCallback(
     async (month: string) => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/calendar?month=${encodeURIComponent(month)}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data: CalendarMonthResponse = await res.json();
+        const [calRes, gcalRes, mcpRes] = await Promise.all([
+          fetch(`/api/calendar?month=${encodeURIComponent(month)}`),
+          fetch(`/api/gcal?month=${encodeURIComponent(month)}`),
+          fetch('/api/mcp/status'),
+        ]);
+        if (!calRes.ok) throw new Error(`HTTP ${calRes.status}`);
+        const data: CalendarMonthResponse = await calRes.json();
         setMonthData(data);
         setTemplateDrafts(data.routineTemplates ?? []);
+        if (gcalRes.ok) {
+          const gc: GCalMonthResponse = await gcalRes.json();
+          setGcalData(gc);
+        }
+        if (mcpRes.ok) {
+          setMcpStatus(await mcpRes.json());
+        }
       } catch (err) {
         onNotify(err instanceof Error ? `載入月曆資料失敗：${err.message}` : '載入月曆失敗', true);
       } finally {
@@ -383,43 +402,104 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
     loadMonth(currentMonth);
   }, [currentMonth, loadMonth]);
 
-  // Active day draft: prefer local unsaved draft for selectedDate, else hydrate from server record
-  const activeDraft = useMemo<DayDraft>(() => {
-    const cached = draftsByDate[selectedDate];
-    if (cached) return cached;
-    return buildDraftFromServer(
-      monthData?.records?.[selectedDate],
-      monthData?.routineTemplates ?? []
-    );
-  }, [draftsByDate, selectedDate, monthData]);
-
-  const { weightInput, breakfast, lunch, dinner, routineTasks, workTasks, newFoodDrafts, dirty } =
-    activeDraft;
-
-  const updateCurrentDraft = useCallback(
-    (updater: (prev: DayDraft) => DayDraft) => {
-      setDraftsByDate((prevMap) => {
-        const base =
-          prevMap[selectedDate] ??
-          buildDraftFromServer(
-            monthData?.records?.[selectedDate],
-            monthData?.routineTemplates ?? []
+  // 每日自動將「nina-sui · 固定任務」加入今天（若今日尚無紀錄且有啟用模板）
+  useEffect(() => {
+    if (!monthData || monthData.month !== monthKeyOf(todayKey)) return;
+    if (autoSeededTodayRef.current === todayKey) return;
+    const todayRec = monthData.records?.[todayKey];
+    const enabledTemplates = (monthData.routineTemplates ?? []).filter((t) => t.enabled);
+    if (todayRec && todayRec.routineTasks.length > 0) {
+      autoSeededTodayRef.current = todayKey;
+      return;
+    }
+    if (enabledTemplates.length === 0) {
+      autoSeededTodayRef.current = todayKey;
+      return;
+    }
+    autoSeededTodayRef.current = todayKey;
+    const seededRoutines = hydrateRoutinesFromTemplates(enabledTemplates);
+    const payload: UpsertDayRecordRequest = {
+      breakfast: todayRec?.breakfast ?? emptyMeal(),
+      lunch: todayRec?.lunch ?? emptyMeal(),
+      dinner: todayRec?.dinner ?? emptyMeal(),
+      snack: todayRec?.snack ?? null,
+      weightKg: todayRec?.weightKg ?? null,
+      note: todayRec?.note ?? '',
+      routineTasks: seededRoutines,
+      workTasks: todayRec?.workTasks ?? [],
+      workRelation: todayRec?.workRelation ?? '',
+    };
+    fetch(`/api/calendar/${encodeURIComponent(todayKey)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((saved: DailyHealthRecord | null) => {
+        if (saved) {
+          setMonthData((prev) =>
+            prev ? { ...prev, records: { ...prev.records, [todayKey]: saved } } : prev
           );
-        const next = updater(base);
-        return { ...prevMap, [selectedDate]: next };
-      });
+          void refreshGcalOnly(monthKeyOf(todayKey));
+        }
+      })
+      .catch(() => {});
+  }, [monthData, todayKey, refreshGcalOnly]);
+
+  // --- Sync Jira cards (preserving today's Done snapshot) ---
+  const handleSyncJiraWork = useCallback(
+    async (targetDate: string, silent = false) => {
+      setSyncingJira(true);
+      try {
+        const res = await fetch('/api/calendar/sync-jira', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date: targetDate }),
+        });
+        if (!res.ok) {
+          if (!silent) {
+            const txt = await res.text();
+            onNotify(`同步 Jira 失敗：${txt || `HTTP ${res.status}`}`, true);
+          }
+          return;
+        }
+        const data: JiraWorkSyncResult = await res.json();
+        if (!data.synced) {
+          if (!silent) onNotify(data.message || '尚未設定 Jira 連線');
+          return;
+        }
+        await loadMonth(monthKeyOf(targetDate));
+        if (!silent || data.addedCount > 0 || data.completedCount > 0) {
+          onNotify(data.message);
+        }
+      } catch (err) {
+        if (!silent) {
+          onNotify(err instanceof Error ? `同步 Jira 失敗：${err.message}` : '同步 Jira 失敗', true);
+        }
+      } finally {
+        setSyncingJira(false);
+      }
     },
-    [selectedDate, monthData]
+    [loadMonth, onNotify]
   );
 
-  const clearDateDraft = useCallback((dateKey: string) => {
-    setDraftsByDate((prev) => {
-      if (!(dateKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[dateKey];
-      return next;
-    });
-  }, []);
+  useEffect(() => {
+    void handleSyncJiraWork(todayKey, true);
+  }, [todayKey, handleSyncJiraWork]);
+
+  const currentRecord: DailyHealthRecord | undefined = monthData?.records?.[selectedDate];
+  const routineTasks: RoutineTaskItem[] = useMemo(() => {
+    if (currentRecord) {
+      return currentRecord.routineTasks;
+    }
+    return hydrateRoutinesFromTemplates(monthData?.routineTemplates ?? []);
+  }, [currentRecord, monthData?.routineTemplates]);
+
+  const workTasks: WorkTaskItem[] = useMemo(
+    () => currentRecord?.workTasks ?? [],
+    [currentRecord]
+  );
+  const workRelation = currentRecord?.workRelation ?? '';
 
   const handleSelectDate = (dateKey: string) => {
     setSelectedDate(dateKey);
@@ -429,225 +509,111 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
     }
   };
 
-  const persistRecord = useCallback(
+  // --- Auto-save day record & immediately sync daily events (`nina-sui · 固定任務` + `nina-sui · 工作清單`) ---
+  const persistDayImmediately = useCallback(
     async (
-      overrides?: Partial<{
-        breakfast: MealEntry;
-        lunch: MealEntry;
-        dinner: MealEntry;
-        routineTasks: RoutineTaskItem[];
-        workTasks: WorkTaskItem[];
-      }>,
+      updates: { routineTasks?: RoutineTaskItem[]; workTasks?: WorkTaskItem[] },
       toastText?: string
     ) => {
-      const trimmedWeight = weightInput.trim();
-      let parsedWeight: number | null = null;
-      if (trimmedWeight !== '') {
-        const n = Number(trimmedWeight);
-        if (!Number.isFinite(n) || n <= 0 || n > 500) {
-          onNotify('體重請輸入 0.1 至 500 之間的有效數字', true);
-          return false;
-        }
-        parsedWeight = Math.round(n * 10) / 10;
-      }
-
+      const existing = monthData?.records?.[selectedDate];
+      const nextRoutines = updates.routineTasks ?? routineTasks;
+      const nextWorks = updates.workTasks ?? workTasks;
       const payload: UpsertDayRecordRequest = {
-        breakfast: overrides?.breakfast ?? breakfast,
-        lunch: overrides?.lunch ?? lunch,
-        dinner: overrides?.dinner ?? dinner,
-        snack: null,
-        weightKg: parsedWeight,
-        note: '',
-        routineTasks: overrides?.routineTasks ?? routineTasks,
-        workTasks: overrides?.workTasks ?? workTasks,
+        breakfast: existing?.breakfast ?? emptyMeal(),
+        lunch: existing?.lunch ?? emptyMeal(),
+        dinner: existing?.dinner ?? emptyMeal(),
+        snack: existing?.snack ?? null,
+        weightKg: existing?.weightKg ?? null,
+        note: existing?.note ?? '',
+        routineTasks: nextRoutines,
+        workTasks: nextWorks,
+        workRelation: existing?.workRelation ?? '',
       };
 
-      setSaving(true);
+      // Optimistic local state update for instant checkbox responsiveness
+      setMonthData((prev) => {
+        if (!prev) return prev;
+        const optimisticRecord: DailyHealthRecord = {
+          date: selectedDate,
+          breakfast: payload.breakfast,
+          lunch: payload.lunch,
+          dinner: payload.dinner,
+          snack: payload.snack,
+          weightKg: payload.weightKg,
+          note: payload.note,
+          routineTasks: nextRoutines,
+          workTasks: nextWorks,
+          workRelation: payload.workRelation,
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          ...prev,
+          records: { ...prev.records, [selectedDate]: optimisticRecord },
+        };
+      });
+
       try {
         const res = await fetch(`/api/calendar/${encodeURIComponent(selectedDate)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const contentType = res.headers.get('content-type') || '';
         if (!res.ok) {
           const txt = await res.text();
           throw new Error(txt || `HTTP ${res.status}`);
         }
-        if (!contentType.includes('application/json')) {
-          throw new Error('伺服器未回傳 JSON，請確認後端版本已重新編譯啟動');
-        }
-        const saved: DailyHealthRecord = await res.json();
-        if (!saved || saved.date !== selectedDate) {
-          throw new Error('儲存回應資料異常');
-        }
-        clearDateDraft(selectedDate);
-        if (toastText) {
-          onNotify(toastText);
-        }
-        await loadMonth(currentMonth);
-        return true;
+        // 即時刷新該月單日事件（nina-sui · 固定任務 & nina-sui · 工作清單）
+        void refreshGcalOnly(currentMonth);
+        if (toastText) onNotify(toastText);
       } catch (err) {
-        onNotify(err instanceof Error ? `儲存失敗：${err.message}` : '儲存失敗', true);
-        return false;
-      } finally {
-        setSaving(false);
+        onNotify(err instanceof Error ? `自動儲存失敗：${err.message}` : '自動儲存失敗', true);
+        void loadMonth(currentMonth);
       }
     },
-    [
-      weightInput,
-      breakfast,
-      lunch,
-      dinner,
-      routineTasks,
-      workTasks,
-      selectedDate,
-      currentMonth,
-      clearDateDraft,
-      loadMonth,
-      onNotify,
-    ]
+    [monthData?.records, selectedDate, routineTasks, workTasks, currentMonth, loadMonth, refreshGcalOnly, onNotify]
   );
 
-  const handleSave = useCallback(() => {
-    void persistRecord(undefined, `已儲存 ${selectedDate}`);
-  }, [persistRecord, selectedDate]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSave();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave]);
-
-  const handleDeleteDay = async () => {
-    setDeleting(true);
-    try {
-      const res = await fetch(`/api/calendar/${encodeURIComponent(selectedDate)}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      clearDateDraft(selectedDate);
-      onNotify(`已清除 ${selectedDate}`);
-      await loadMonth(currentMonth);
-    } catch (err) {
-      onNotify(err instanceof Error ? `清除失敗：${err.message}` : '清除失敗', true);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  // --- Food object helpers (strictly button-triggered add) ---
-  const handleAddFoodItem = (mealKey: MealKey) => {
-    const draft = newFoodDrafts[mealKey];
-    const name = draft.name.trim();
-    const rawCal = draft.calories.trim();
-    if (!name && !rawCal) return;
-
-    const parsedCal = rawCal === '' ? null : Math.max(0, Math.round(Number(rawCal) || 0));
-    const nextItem: FoodItem = {
-      id: makeId(mealKey[0]),
-      name: name || '未命名食物',
-      calories: parsedCal,
-      note: null,
-    };
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      [mealKey]: {
-        ...prev[mealKey],
-        items: [...prev[mealKey].items, nextItem],
-      },
-      newFoodDrafts: {
-        ...prev.newFoodDrafts,
-        [mealKey]: { name: '', calories: '' },
-      },
-      dirty: true,
-    }));
-  };
-
-  const handleUpdateFoodItem = (
-    mealKey: MealKey,
-    itemId: string,
-    patch: Partial<FoodItem>
-  ) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      [mealKey]: {
-        ...prev[mealKey],
-        items: prev[mealKey].items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
-      },
-      dirty: true,
-    }));
-  };
-
-  const handleRemoveFoodItem = (mealKey: MealKey, itemId: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      [mealKey]: {
-        ...prev[mealKey],
-        items: prev[mealKey].items.filter((it) => it.id !== itemId),
-      },
-      dirty: true,
-    }));
-  };
-
-  // --- Routine task helpers ---
+  // --- Routine task helpers (all auto-save immediately + update daily event) ---
   const handleToggleRoutine = (id: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      routineTasks: prev.routineTasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t)),
-      dirty: true,
-    }));
+    const next = routineTasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+    void persistDayImmediately({ routineTasks: next });
   };
 
   const handleAddDayRoutine = () => {
     const title = newDayRoutineTitle.trim();
     if (!title) return;
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      routineTasks: [
-        ...prev.routineTasks,
-        { id: makeId('rt'), templateId: null, title, category: null, done: false },
-      ],
-      dirty: true,
-    }));
+    const next: RoutineTaskItem[] = [
+      ...routineTasks,
+      { id: makeId('rt'), templateId: null, title, category: null, done: false },
+    ];
     setNewDayRoutineTitle('');
+    void persistDayImmediately({ routineTasks: next });
   };
 
   const handleRemoveDayRoutine = (id: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      routineTasks: prev.routineTasks.filter((t) => t.id !== id),
-      dirty: true,
-    }));
+    const next = routineTasks.filter((t) => t.id !== id);
+    void persistDayImmediately({ routineTasks: next });
   };
 
   const handleSyncTemplatesToDay = () => {
     const enabledTemplates = (monthData?.routineTemplates ?? []).filter((t) => t.enabled);
-    updateCurrentDraft((prev) => {
-      const existingByTpl = new Map(
-        prev.routineTasks.filter((r) => r.templateId).map((r) => [r.templateId!, r])
-      );
-      const merged: RoutineTaskItem[] = enabledTemplates.map((tpl) => {
-        const ex = existingByTpl.get(tpl.id);
-        return ex
-          ? { ...ex, title: tpl.title, category: tpl.category }
-          : {
-              id: makeId('rt'),
-              templateId: tpl.id,
-              title: tpl.title,
-              category: tpl.category,
-              done: false,
-            };
-      });
-      const adHoc = prev.routineTasks.filter((r) => !r.templateId);
-      return { ...prev, routineTasks: [...merged, ...adHoc], dirty: true };
+    const existingByTpl = new Map(
+      routineTasks.filter((r) => r.templateId).map((r) => [r.templateId!, r])
+    );
+    const merged: RoutineTaskItem[] = enabledTemplates.map((tpl) => {
+      const ex = existingByTpl.get(tpl.id);
+      return ex
+        ? { ...ex, title: tpl.title, category: tpl.category }
+        : {
+            id: makeId('rt'),
+            templateId: tpl.id,
+            title: tpl.title,
+            category: tpl.category,
+            done: false,
+          };
     });
-    onNotify('已同步模板');
+    const adHoc = routineTasks.filter((r) => !r.templateId);
+    void persistDayImmediately({ routineTasks: [...merged, ...adHoc] }, '已同步模板並更新單日事件');
   };
 
   const handleAddTemplate = () => {
@@ -684,204 +650,389 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
     }
   };
 
-  // --- Work task helpers ---
-  const handleAddGrilledWorkTask = async (task: WorkTaskItem) => {
-    const nextWork = [...workTasks, task];
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      workTasks: nextWork,
-      dirty: true,
-    }));
-    setExpandedWorkIds((prev) => ({ ...prev, [task.id]: true }));
-    setGrillOpen(false);
-    setEditorSection('work');
-    await persistRecord({ workTasks: nextWork }, `已加入工作「${task.title}」`);
+  // --- Interval Progress Report & Google Slides ---
+  const loadIntervalReport = useCallback(
+    async (start: string, end: string) => {
+      setLoadingReport(true);
+      try {
+        const res = await fetch(
+          `/api/calendar/report?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+        );
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(txt || `HTTP ${res.status}`);
+        }
+        const data: CalendarIntervalReportResponse = await res.json();
+        setReportData(data);
+        setSlidesTitleInput(`工作進度報告 ${data.startDate} ～ ${data.endDate}`);
+      } catch (err) {
+        onNotify(err instanceof Error ? `載入進度報告失敗：${err.message}` : '載入報告失敗', true);
+      } finally {
+        setLoadingReport(false);
+      }
+    },
+    [onNotify]
+  );
+
+  const loadSlidesConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/calendar/slides-config');
+      if (res.ok) {
+        const cfg: SlidesReportConfig = await res.json();
+        setSlidesConfig(cfg);
+        setTemplateUrlInput(cfg.templateUrl || '');
+        setTemplateFolderInput(cfg.targetFolderName || '');
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleOpenReportModal = () => {
+    setReportModalOpen(true);
+    setReportTab('summary');
+    setSlidesResult(null);
+    setEditingTemplateUrl(false);
+    void loadIntervalReport(reportStart, reportEnd);
+    void loadSlidesConfig();
   };
 
-  const handleToggleWorkTask = (id: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      workTasks: prev.workTasks.map((w) => (w.id === id ? { ...w, done: !w.done } : w)),
-      dirty: true,
-    }));
+  const handleCopyReport = async (format: 'list' | 'markdown') => {
+    if (!reportData) return;
+    try {
+      if (format === 'list') {
+        const plain = reportData.copyText || reportData.markdown;
+        const html = reportData.copyHtml || reportData.html;
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          const item = new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([plain], { type: 'text/plain' }),
+          });
+          await navigator.clipboard.write([item]);
+          onNotify('已複製清單（含主任務完成率、超連結與區間完成子任務）');
+        } else {
+          await navigator.clipboard.writeText(plain);
+          onNotify('已複製清單至剪貼簿');
+        }
+      } else {
+        await navigator.clipboard.writeText(reportData.markdown);
+        onNotify('已複製 Markdown 進度報告');
+      }
+    } catch {
+      onNotify('複製失敗，請手動選取內容', true);
+    }
   };
 
-  const handleToggleWorkSubtask = (taskId: string, subId: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      workTasks: prev.workTasks.map((w) => {
-        if (w.id !== taskId) return w;
-        const nextSubs = w.subtasks.map((s) => (s.id === subId ? { ...s, done: !s.done } : s));
-        const allSubsDone = nextSubs.length > 0 && nextSubs.every((s) => s.done);
-        return { ...w, subtasks: nextSubs, done: allSubsDone ? true : w.done };
-      }),
-      dirty: true,
-    }));
+  const handleSaveSlidesConfig = async () => {
+    setSavingSlidesCfg(true);
+    try {
+      const res = await fetch('/api/calendar/slides-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateUrl: templateUrlInput.trim(),
+          targetFolderName: templateFolderInput.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      const saved: SlidesReportConfig = await res.json();
+      setSlidesConfig(saved);
+      onNotify(saved.templateId ? '已儲存固定 Google 簡報模板' : '已清除模板設定');
+    } catch (err) {
+      onNotify(err instanceof Error ? `儲存模板失敗：${err.message}` : '儲存模板失敗', true);
+    } finally {
+      setSavingSlidesCfg(false);
+    }
   };
 
-  const handleDeleteWorkTask = (id: string) => {
-    updateCurrentDraft((prev) => ({
-      ...prev,
-      workTasks: prev.workTasks.filter((w) => w.id !== id),
-      dirty: true,
-    }));
+  const handleRunSlidesReport = async () => {
+    if (runningSlides) return;
+    setRunningSlides(true);
+    setSlidesResult(null);
+    try {
+      const res = await fetch('/api/calendar/report/slides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: slidesMode,
+          startDate: reportStart,
+          endDate: reportEnd,
+          title: slidesTitleInput.trim() || null,
+          targetSlidesUrl: slidesMode === 'update_existing' ? existingSlidesUrlInput.trim() : null,
+          extraInstruction: slidesExtraInput.trim() || null,
+        }),
+      });
+      const data: GoogleSlidesReportResult = await res.json();
+      setSlidesResult(data);
+      if (data.ok) {
+        onNotify(data.message);
+        void loadSlidesConfig();
+      } else {
+        onNotify(data.message || '產生 Google 簡報失敗', true);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? `產生 Google 簡報失敗：${err.message}` : '產生失敗', true);
+    } finally {
+      setRunningSlides(false);
+    }
   };
 
-  // --- Progress metrics ---
+  // --- Antigravity Gemini + MCP Unified Sync ---
+  const handleInstallMcp = async () => {
+    setInstallingMcp(true);
+    try {
+      const res = await fetch('/api/mcp/install', { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const status: McpInstallStatus = await res.json();
+      setMcpStatus(status);
+      onNotify('已自動註冊 nina-sui MCP Server 至 Antigravity');
+    } catch (err) {
+      onNotify(err instanceof Error ? `註冊 MCP 失敗：${err.message}` : '註冊 MCP 失敗', true);
+    } finally {
+      setInstallingMcp(false);
+    }
+  };
+
+  const handleOneClickSyncGcal = async () => {
+    if (syncingGcal) return;
+    setSyncingGcal(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 75_000);
+    let shouldReload = false;
+    try {
+      const res = await fetch('/api/mcp/sync/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ month: currentMonth }),
+        signal: controller.signal,
+      });
+      const raw = await res.text();
+      let data: Partial<McpSyncRunResult> = {};
+      try {
+        data = raw ? (JSON.parse(raw) as McpSyncRunResult) : {};
+      } catch {
+        data = { ok: false, message: raw || `HTTP ${res.status}` };
+      }
+      if (!res.ok || !data.ok) {
+        onNotify(data.message || `同步失敗（HTTP ${res.status}）`, true);
+      } else {
+        onNotify(data.message || '已一鍵更新至 Google 月曆');
+        shouldReload = true;
+      }
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      onNotify(
+        isAbort
+          ? '同步請求逾時（超過 75 秒），請稍後重新整理確認'
+          : err instanceof Error
+            ? `一鍵更新 Google 月曆失敗：${err.message}`
+            : '一鍵更新失敗',
+        true
+      );
+    } finally {
+      window.clearTimeout(timer);
+      setSyncingGcal(false);
+    }
+    if (shouldReload) {
+      void loadMonth(currentMonth);
+    }
+  };
+
+  // --- Calendar Category Tag Add / Delete ---
+  const handleAddCategoryTag = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const summary = newTagName.trim();
+    if (!summary) return;
+    setSavingTag(true);
+    try {
+      const res = await fetch('/api/gcal/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          summary,
+          color: newTagColor,
+          visible: true,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setNewTagName('');
+      setTagEditorOpen(false);
+      onNotify(`已新增標籤「${summary}」`);
+      await loadMonth(currentMonth);
+    } catch (err) {
+      onNotify(err instanceof Error ? `新增標籤失敗：${err.message}` : '新增標籤失敗', true);
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  const handleDeleteCategoryTag = async (catId: string, summary: string) => {
+    setSavingTag(true);
+    try {
+      const res = await fetch(`/api/gcal/categories/${encodeURIComponent(catId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      setHiddenCatIds((prev) => {
+        const next = { ...prev };
+        delete next[catId];
+        return next;
+      });
+      onNotify(`已刪除標籤「${summary}」`);
+      await loadMonth(currentMonth);
+    } catch (err) {
+      onNotify(err instanceof Error ? `刪除標籤失敗：${err.message}` : '刪除標籤失敗', true);
+    } finally {
+      setSavingTag(false);
+    }
+  };
+
+  // --- Derived Google Calendar maps ---
+  const gcalCategories: GCalCategory[] = gcalData?.categories ?? [];
+  const catMap = useMemo(() => {
+    const m = new Map<string, GCalCategory>();
+    for (const c of gcalCategories) m.set(c.id, c);
+    return m;
+  }, [gcalCategories]);
+
+  const visibleEventsByDate = useMemo(() => {
+    const map = new Map<string, GCalEvent[]>();
+    for (const ev of gcalData?.events ?? []) {
+      if (hiddenCatIds[ev.calendarId]) continue;
+      const arr = map.get(ev.date) ?? [];
+      arr.push(ev);
+      map.set(ev.date, arr);
+    }
+    return map;
+  }, [gcalData?.events, hiddenCatIds]);
+
+  // 保留該日所有 IEINBUIS-* 卡片（包含當日已完成者）
+  const visibleWorkTasks = useMemo(() => workTasks.filter(isTargetJiraWork), [workTasks]);
+
+  // --- Copy Work List with Per-Card % & Completed Sub-tasks ---
+  const handleCopyWorkList = async () => {
+    const plainText = formatWorkListForCopy(visibleWorkTasks, workRelation, selectedDate);
+    if (!plainText) {
+      onNotify('目前工作清單為空，沒有可複製的內容', true);
+      return;
+    }
+    try {
+      const htmlText = formatWorkListHtmlForCopy(
+        visibleWorkTasks,
+        workRelation,
+        jiraBaseUrl,
+        selectedDate
+      );
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const item = new ClipboardItem({
+          'text/html': new Blob([htmlText], { type: 'text/html' }),
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+        });
+        await navigator.clipboard.write([item]);
+      } else {
+        await navigator.clipboard.writeText(plainText);
+      }
+      setCopiedWorkList(true);
+      onNotify(
+        jiraBaseUrl
+          ? '已複製工作清單（含 [IEINBUIS-*] Jira 超連結）'
+          : '已複製工作清單條列格式至剪貼簿'
+      );
+      window.setTimeout(() => setCopiedWorkList(false), 2000);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(plainText);
+        setCopiedWorkList(true);
+        onNotify('已複製工作清單條列格式至剪貼簿');
+        window.setTimeout(() => setCopiedWorkList(false), 2000);
+      } catch {
+        onNotify('瀏覽器不支援自動寫入剪貼簿，請手動選取複製', true);
+      }
+    }
+  };
+
+  // --- Unified Completion Metrics (Algorithm A: binary card done, identical to Routine Tasks) ---
   const cells = useMemo(() => buildCalendarGrid(currentMonth), [currentMonth]);
-  const summary = monthData?.summary;
-  const hasExistingRecord = Boolean(monthData?.records?.[selectedDate]);
-  const hasLocalDraft = Boolean(draftsByDate[selectedDate]?.dirty);
-
-  const totalDayCalories =
-    mealTotalCalories(breakfast) + mealTotalCalories(lunch) + mealTotalCalories(dinner);
 
   const routineDoneCount = routineTasks.filter((t) => t.done).length;
   const routineTotalCount = routineTasks.length;
   const routinePercent =
     routineTotalCount > 0 ? Math.round((routineDoneCount / routineTotalCount) * 100) : 0;
 
-  const workDoneCount = workTasks.filter((w) => w.done).length;
-  const workTotalCount = workTasks.length;
-  const workPercent = workTotalCount > 0 ? Math.round((workDoneCount / workTotalCount) * 100) : 0;
-  const workSubTotal = workTasks.reduce((acc, w) => acc + w.subtasks.length, 0);
-  const workSubDone = workTasks.reduce(
-    (acc, w) => acc + w.subtasks.filter((s) => s.done).length,
-    0
-  );
+  const workDoneCount = visibleWorkTasks.filter((w) => w.done).length;
+  const workTotalCount = visibleWorkTasks.length;
+  const workPercent =
+    workTotalCount > 0 ? Math.round((workDoneCount / workTotalCount) * 100) : 0;
 
-  const renderMealCard = (mealKey: MealKey, label: string, tagClass: string) => {
-    const meal = activeDraft[mealKey];
-    const mealKcal = mealTotalCalories(meal);
-    const draft = newFoodDrafts[mealKey];
+  // Monthly KPI: Only Recorded Days + Routine % (Removed Work List monthly %)
+  const liveMonthStats = useMemo(() => {
+    const prefix = `${currentMonth}-`;
+    let rDone = 0;
+    let rTotal = 0;
+    let recordedDays = 0;
 
-    return (
-      <div className="cal-meal-card">
-        <div className="cal-meal-head">
-          <div className="cal-meal-title-left">
-            <span className={`cal-meal-badge ${tagClass}`}>{label}</span>
-            <span className="cal-meal-count">{meal.items.length}</span>
-          </div>
-          <div className="cal-meal-meta-inputs">
-            <input
-              type="time"
-              className="cal-mini-input"
-              value={meal.time ?? ''}
-              onChange={(e) => {
-                const val = e.target.value || null;
-                updateCurrentDraft((prev) => ({
-                  ...prev,
-                  [mealKey]: { ...prev[mealKey], time: val },
-                  dirty: true,
-                }));
-              }}
-              aria-label={`${label}時間`}
-            />
-            <span className="cal-meal-kcal-pill">{mealKcal} kcal</span>
-          </div>
-        </div>
+    for (const [d, rec] of Object.entries(monthData?.records ?? {})) {
+      if (!d.startsWith(prefix)) continue;
+      recordedDays += 1;
+      const routines = rec.routineTasks ?? [];
+      rTotal += routines.length;
+      rDone += routines.filter((t) => t.done).length;
+    }
 
-        {meal.items.length > 0 && (
-          <div className="cal-food-list">
-            {meal.items.map((item) => (
-              <div key={item.id} className="cal-food-item-row">
-                <input
-                  type="text"
-                  className="cal-food-name-input"
-                  value={item.name}
-                  placeholder="食物"
-                  onChange={(e) =>
-                    handleUpdateFoodItem(mealKey, item.id, { name: e.target.value })
-                  }
-                />
-                <div className="cal-kcal-wrap">
-                  <input
-                    type="number"
-                    min={0}
-                    max={5000}
-                    className="cal-mini-input kcal"
-                    placeholder="0"
-                    value={item.calories ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      handleUpdateFoodItem(mealKey, item.id, {
-                        calories: raw === '' ? null : Math.max(0, Math.round(Number(raw) || 0)),
-                      });
-                    }}
-                  />
-                  <span className="cal-kcal-unit">kcal</span>
-                </div>
-                <button
-                  type="button"
-                  className="btn-icon sm cal-food-del-btn"
-                  onClick={() => handleRemoveFoodItem(mealKey, item.id)}
-                  aria-label={`刪除 ${item.name}`}
-                >
-                  <IconTrash size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+    const routineRate = rTotal > 0 ? Math.round((rDone / rTotal) * 100) : null;
+    return { recordedDays, routineRate };
+  }, [currentMonth, monthData?.records]);
 
-        {/* Strictly button-triggered food add (no Enter auto-submit) */}
-        <div className="cal-food-add-row">
-          <input
-            type="text"
-            className="cal-food-add-name"
-            placeholder="食物名稱"
-            value={draft.name}
-            onChange={(e) => {
-              const val = e.target.value;
-              updateCurrentDraft((prev) => ({
-                ...prev,
-                newFoodDrafts: {
-                  ...prev.newFoodDrafts,
-                  [mealKey]: { ...prev.newFoodDrafts[mealKey], name: val },
-                },
-                dirty: true,
-              }));
-            }}
-          />
-          <input
-            type="number"
-            min={0}
-            max={5000}
-            className="cal-mini-input kcal"
-            placeholder="kcal"
-            value={draft.calories}
-            onChange={(e) => {
-              const val = e.target.value;
-              updateCurrentDraft((prev) => ({
-                ...prev,
-                newFoodDrafts: {
-                  ...prev.newFoodDrafts,
-                  [mealKey]: { ...prev.newFoodDrafts[mealKey], calories: val },
-                },
-                dirty: true,
-              }));
-            }}
-          />
-          <button
-            type="button"
-            className="btn-secondary btn-sm cal-food-add-btn"
-            onClick={() => handleAddFoodItem(mealKey)}
-            disabled={!draft.name.trim() && !draft.calories.trim()}
-          >
-            <IconPlus size={12} />
-            新增
-          </button>
-        </div>
-      </div>
-    );
-  };
+  const pendingSyncCount = gcalData?.pendingSyncCount ?? 0;
 
   return (
     <div className="calendar-stage">
       <div className="calendar-layout">
-        {/* Left Main Calendar & Monthly Stats */}
+        {/* Left Main Unified Google Calendar */}
         <section className="cal-main-pane">
           <div className="cal-nav-bar">
+            <div className="cal-nav-left-actions">
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={handleOneClickSyncGcal}
+                disabled={syncingGcal}
+              >
+                <IconCloud size={12} />
+                <span>{syncingGcal ? '更新 Google 月曆中...' : '一鍵更新 Google 月曆'}</span>
+                {pendingSyncCount > 0 && !syncingGcal && (
+                  <span className="cal-sync-badge">{pendingSyncCount}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={handleOpenReportModal}
+                title="彙整指定區間工作進度並連動 Google 簡報"
+              >
+                <IconPresentation size={12} />
+                <span>進度報告</span>
+              </button>
+
+              {mcpStatus && !mcpStatus.installed && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={handleInstallMcp}
+                  disabled={installingMcp}
+                >
+                  {installingMcp ? '註冊中...' : '啟用 MCP'}
+                </button>
+              )}
+            </div>
+
             <div className="cal-nav-controls">
               <button
                 type="button"
@@ -924,63 +1075,127 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
             </div>
           </div>
 
-          {/* Monthly KPI Summary Strip */}
-          <div className="cal-kpi-grid">
+          {/* Unified Google Calendar Category Tags */}
+          <div className="cal-gcal-cat-strip">
+            {gcalCategories.map((cat) => {
+              const hidden = Boolean(hiddenCatIds[cat.id]);
+              const count = (gcalData?.events ?? []).filter((e) => e.calendarId === cat.id).length;
+              const canDelete = cat.id !== 'primary';
+              return (
+                <div
+                  key={cat.id}
+                  className={`cal-gcal-cat-pill-wrap ${hidden ? 'is-hidden' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="cal-gcal-cat-pill-btn"
+                    onClick={() =>
+                      setHiddenCatIds((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
+                    }
+                    title={hidden ? `顯示「${cat.summary}」` : `隱藏「${cat.summary}」`}
+                  >
+                    <span className="cal-gcal-dot" style={{ backgroundColor: cat.color }} />
+                    <span>{cat.summary}</span>
+                    {count > 0 && <span className="cal-gcal-cnt">{count}</span>}
+                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="cal-gcal-cat-del"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteCategoryTag(cat.id, cat.summary);
+                      }}
+                      disabled={savingTag}
+                      title={`刪除標籤「${cat.summary}」`}
+                      aria-label={`刪除標籤 ${cat.summary}`}
+                    >
+                      <IconX size={10} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              className={`cal-gcal-cat-add-trigger ${tagEditorOpen ? 'active' : ''}`}
+              onClick={() => setTagEditorOpen((v) => !v)}
+            >
+              <IconPlus size={11} />
+              <span>新增標籤</span>
+            </button>
+          </div>
+
+          {tagEditorOpen && (
+            <form className="cal-tag-creator-bar" onSubmit={handleAddCategoryTag}>
+              <input
+                type="text"
+                className="ui-input sm cal-tag-name-input"
+                placeholder="輸入新標籤名稱（如：專案、健身、旅遊）"
+                value={newTagName}
+                onChange={(e) => setNewTagName(e.target.value)}
+                autoFocus
+              />
+              <div className="cal-color-picker" role="radiogroup" aria-label="標籤顏色">
+                {TAG_COLOR_SWATCHES.map((clr) => (
+                  <button
+                    key={clr}
+                    type="button"
+                    className={`cal-color-swatch ${newTagColor === clr ? 'active' : ''}`}
+                    style={{ backgroundColor: clr }}
+                    onClick={() => setNewTagColor(clr)}
+                    aria-label={`選擇顏色 ${clr}`}
+                  />
+                ))}
+              </div>
+              <button
+                type="submit"
+                className="btn-primary btn-sm"
+                disabled={savingTag || !newTagName.trim()}
+              >
+                <IconPlus size={12} />
+                新增
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => setTagEditorOpen(false)}
+              >
+                取消
+              </button>
+            </form>
+          )}
+
+          {/* Monthly KPI Strip (2-column: Recorded Days + Routine %) */}
+          <div className="cal-kpi-grid is-two">
             <div className="cal-kpi-card">
               <span className="cal-kpi-label">紀錄天數</span>
-              <strong className="cal-kpi-val">{summary?.recordedDays ?? 0} 天</strong>
-            </div>
-
-            <div className="cal-kpi-card">
-              <span className="cal-kpi-label">最新體重</span>
-              <strong className="cal-kpi-val">
-                {summary?.latestWeightKg != null
-                  ? `${summary.latestWeightKg.toFixed(1)} kg`
-                  : monthData?.latestOverallWeight
-                    ? `${monthData.latestOverallWeight.weightKg.toFixed(1)} kg`
-                    : '—'}
-              </strong>
+              <strong className="cal-kpi-val">{liveMonthStats.recordedDays} 天</strong>
             </div>
 
             <div className="cal-kpi-card">
               <span className="cal-kpi-label">固定任務</span>
               <strong className="cal-kpi-val">
-                {summary?.routineCompletionRate != null
-                  ? `${summary.routineCompletionRate.toFixed(0)}%`
-                  : '—'}
+                {liveMonthStats.routineRate != null ? `${liveMonthStats.routineRate}%` : '—'}
               </strong>
               <div className="cal-kpi-bar">
                 <span
                   className="cal-kpi-bar-fill routine"
-                  style={{ width: `${summary?.routineCompletionRate ?? 0}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="cal-kpi-card">
-              <span className="cal-kpi-label">工作清單</span>
-              <strong className="cal-kpi-val">
-                {summary?.workCompletionRate != null
-                  ? `${summary.workCompletionRate.toFixed(0)}%`
-                  : '—'}
-              </strong>
-              <div className="cal-kpi-bar">
-                <span
-                  className="cal-kpi-bar-fill work"
-                  style={{ width: `${summary?.workCompletionRate ?? 0}%` }}
+                  style={{ width: `${liveMonthStats.routineRate ?? 0}%` }}
                 />
               </div>
             </div>
           </div>
 
-          {/* Weight Trend Chart */}
-          {monthData && <WeightTrendChart series={monthData.weightSeries} />}
-
           {/* 7-Column Calendar Grid */}
           <div className="cal-grid-card">
             <div className="cal-weekdays">
-              {WEEKDAYS.map((wd) => (
-                <div key={wd} className="cal-weekday">
+              {WEEKDAYS.map((wd, idx) => (
+                <div
+                  key={wd}
+                  className={`cal-weekday ${idx === 0 || idx === 6 ? 'is-weekend' : ''}`}
+                >
                   週{wd}
                 </div>
               ))}
@@ -988,76 +1203,91 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
 
             <div className="cal-days-grid">
               {cells.map((cell) => {
-                const draftRec = draftsByDate[cell.dateKey];
                 const rec = monthData?.records?.[cell.dateKey];
                 const isToday = cell.dateKey === todayKey;
                 const isSelected = cell.dateKey === selectedDate;
-                const isDraftDirty = Boolean(draftRec?.dirty);
+                const isWeekend = isWeekendDateKey(cell.dateKey);
+                const holidayName = getTaiwanHoliday(cell.dateKey);
+                const isHolidayOrWeekend = isWeekend || Boolean(holidayName);
 
-                const effectiveBreakfast = draftRec ? draftRec.breakfast : rec?.breakfast;
-                const effectiveLunch = draftRec ? draftRec.lunch : rec?.lunch;
-                const effectiveDinner = draftRec ? draftRec.dinner : rec?.dinner;
-                const effectiveWeight = draftRec
-                  ? draftRec.weightInput.trim()
-                    ? Number(draftRec.weightInput)
-                    : null
-                  : (rec?.weightKg ?? null);
-                const effectiveRoutines = draftRec ? draftRec.routineTasks : (rec?.routineTasks ?? []);
-                const effectiveWorks = draftRec ? draftRec.workTasks : (rec?.workTasks ?? []);
+                const effectiveRoutines = rec?.routineTasks ?? [];
+                const effectiveWorks = (rec?.workTasks ?? []).filter(isTargetJiraWork);
 
-                const hasB = mealHasData(effectiveBreakfast);
-                const hasL = mealHasData(effectiveLunch);
-                const hasD = mealHasData(effectiveDinner);
-                const dayKcal =
-                  mealTotalCalories(effectiveBreakfast) +
-                  mealTotalCalories(effectiveLunch) +
-                  mealTotalCalories(effectiveDinner);
+                const showRoutine = !hiddenCatIds['nina-routine'];
+                const showWork = !hiddenCatIds['nina-work'];
 
                 const rTotal = effectiveRoutines.length;
                 const rDone = effectiveRoutines.filter((t) => t.done).length;
                 const wTotal = effectiveWorks.length;
-                const wDone = effectiveWorks.filter((t) => t.done).length;
+                const wDone = effectiveWorks.filter((w) => w.done).length;
+                const dayEvents = visibleEventsByDate.get(cell.dateKey) ?? [];
 
                 return (
-                  <button
+                  <div
                     key={cell.dateKey}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`cal-day-cell ${cell.inCurrentMonth ? '' : 'other-month'} ${
-                      isToday ? 'is-today' : ''
-                    } ${isSelected ? 'is-selected' : ''} ${rec ? 'has-record' : ''} ${
-                      isDraftDirty ? 'has-draft' : ''
+                      isHolidayOrWeekend ? 'is-holiday-box' : ''
+                    } ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''} ${
+                      rec ? 'has-record' : ''
                     }`}
                     onClick={() => handleSelectDate(cell.dateKey)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectDate(cell.dateKey);
+                      }
+                    }}
                   >
                     <div className="cal-day-top">
-                      <span className={`cal-day-num ${isToday ? 'today-dot' : ''}`}>
-                        {cell.day}
-                      </span>
-                      <div className="cal-day-top-right">
-                        {isDraftDirty && <span className="cal-draft-dot" />}
-                        {effectiveWeight != null && Number.isFinite(effectiveWeight) && effectiveWeight > 0 && (
-                          <span className="cal-day-weight">{effectiveWeight.toFixed(1)}kg</span>
+                      <div className="cal-day-top-left">
+                        <span
+                          className={`cal-day-num ${isToday ? 'today-dot' : ''} ${
+                            isHolidayOrWeekend ? 'is-red-date' : ''
+                          }`}
+                        >
+                          {cell.day}
+                        </span>
+                        {holidayName && (
+                          <span className="cal-holiday-badge" title={holidayName}>
+                            {holidayName}
+                          </span>
                         )}
                       </div>
                     </div>
 
-                    <div className="cal-day-meals">
-                      <span className={`cal-meal-pip ${hasB ? 'filled b' : ''}`}>早</span>
-                      <span className={`cal-meal-pip ${hasL ? 'filled l' : ''}`}>午</span>
-                      <span className={`cal-meal-pip ${hasD ? 'filled d' : ''}`}>晚</span>
-                      {dayKcal > 0 && <span className="cal-day-kcal">{dayKcal}</span>}
-                    </div>
+                    {dayEvents.length > 0 && (
+                      <div className="cal-day-events">
+                        {dayEvents.slice(0, 3).map((ev) => {
+                          const cat = catMap.get(ev.calendarId);
+                          return (
+                            <div
+                              key={ev.id}
+                              className="cal-day-ev-chip"
+                              style={{ borderLeftColor: cat?.color || '#1a73e8' }}
+                              title={ev.summary}
+                            >
+                              {ev.summary}
+                            </div>
+                          );
+                        })}
+                        {dayEvents.length > 3 && (
+                          <div className="cal-day-ev-more">+{dayEvents.length - 3}</div>
+                        )}
+                      </div>
+                    )}
 
-                    {(rTotal > 0 || wTotal > 0) && (
+                    {((showRoutine && rTotal > 0) || (showWork && wTotal > 0)) && (
                       <div className="cal-day-progress-badges">
-                        {rTotal > 0 && (
+                        {showRoutine && rTotal > 0 && (
                           <span
                             className={`cal-day-badge routine ${rDone === rTotal ? 'done' : ''}`}
                           >
                             固 {rDone}/{rTotal}
                           </span>
                         )}
-                        {wTotal > 0 && (
+                        {showWork && wTotal > 0 && (
                           <span
                             className={`cal-day-badge work ${wDone === wTotal ? 'done' : ''}`}
                           >
@@ -1066,19 +1296,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
                         )}
                       </div>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
           </div>
         </section>
 
-        {/* Right Sticky Day Editor */}
+        {/* Right Sticky Day Panel (Auto-saved Routines + Flat Work List) */}
         <aside className="cal-editor-pane">
           <div className="cal-editor-head">
             <div className="cal-editor-head-title">
               <h2 className="cal-editor-date">{formatDateHeading(selectedDate)}</h2>
-              {hasLocalDraft && <span className="cal-draft-pill">暫存</span>}
             </div>
             <div className="cal-editor-day-nav">
               <button
@@ -1100,22 +1329,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
             </div>
           </div>
 
-          {/* 3 Section Tabs */}
-          <div className="cal-section-tabs" role="tablist" aria-label="每日紀錄分類">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={editorSection === 'basic'}
-              className={`cal-sec-tab ${editorSection === 'basic' ? 'active' : ''}`}
-              onClick={() => setEditorSection('basic')}
-            >
-              <IconUser size={13} />
-              <span>基本資訊</span>
-              {totalDayCalories > 0 && (
-                <span className="cal-sec-pill">{totalDayCalories}k</span>
-              )}
-            </button>
-
+          {/* 2 Unified Section Tabs (Routine + Work List) */}
+          <div className="cal-section-tabs is-two" role="tablist" aria-label="每日紀錄分類">
             <button
               type="button"
               role="tab"
@@ -1150,46 +1365,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
           </div>
 
           <div className="cal-editor-body">
-            {/* TAB 1: BASIC INFO & FOOD OBJECTS */}
-            {editorSection === 'basic' && (
-              <>
-                <div className="cal-weight-box">
-                  <div className="cal-weight-label-row">
-                    <label htmlFor="cal-weight-input" className="cal-weight-label">
-                      體重
-                    </label>
-                    <span className="cal-total-kcal">{totalDayCalories} kcal</span>
-                  </div>
-                  <div className="cal-weight-input-row">
-                    <input
-                      id="cal-weight-input"
-                      type="number"
-                      step="0.1"
-                      min="1"
-                      max="500"
-                      className="cal-weight-input"
-                      placeholder="0.0"
-                      value={weightInput}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        updateCurrentDraft((prev) => ({
-                          ...prev,
-                          weightInput: val,
-                          dirty: true,
-                        }));
-                      }}
-                    />
-                    <span className="cal-weight-unit">kg</span>
-                  </div>
-                </div>
-
-                {renderMealCard('breakfast', '早餐', 'breakfast')}
-                {renderMealCard('lunch', '午餐', 'lunch')}
-                {renderMealCard('dinner', '晚餐', 'dinner')}
-              </>
-            )}
-
-            {/* TAB 2: DAILY ROUTINE CHECKLIST */}
+            {/* TAB 1: DAILY ROUTINE CHECKLIST */}
             {editorSection === 'routine' && (
               <>
                 <div className="cal-progress-card">
@@ -1259,6 +1435,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
                               )
                             }
                           />
+                          <input
+                            type="text"
+                            className="cal-mini-input cal-tpl-cat-inline"
+                            placeholder="標籤"
+                            value={tpl.category ?? ''}
+                            onChange={(e) =>
+                              setTemplateDrafts(
+                                templateDrafts.map((t) =>
+                                  t.id === tpl.id
+                                    ? { ...t, category: e.target.value || null }
+                                    : t
+                                )
+                              )
+                            }
+                          />
                           <button
                             type="button"
                             className="btn-icon sm"
@@ -1322,9 +1513,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
                           onChange={() => handleToggleRoutine(item.id)}
                         />
                         <span className="cal-check-title">{item.title}</span>
-                        {item.category && (
-                          <span className="cal-check-tag">{item.category}</span>
-                        )}
+                        {item.category && <span className="cal-check-tag">{item.category}</span>}
                       </label>
                       <button
                         type="button"
@@ -1342,9 +1531,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
                   <input
                     type="text"
                     className="cal-food-add-name"
-                    placeholder="任務名稱"
+                    placeholder="任務名稱（Enter 快速新增，自動更新事件）"
                     value={newDayRoutineTitle}
                     onChange={(e) => setNewDayRoutineTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isPlainEnter(e)) {
+                        e.preventDefault();
+                        handleAddDayRoutine();
+                      }
+                    }}
                   />
                   <button
                     type="button"
@@ -1359,17 +1554,41 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
               </>
             )}
 
-            {/* TAB 3: DAILY WORK LIST + GEMINI GRILL ME */}
+            {/* TAB 2: DAILY WORK LIST (Flat checklist identical to Routine Tasks — NO subtasks) */}
             {editorSection === 'work' && (
               <>
                 <div className="cal-progress-card">
                   <div className="cal-progress-head">
-                    <span className="cal-progress-title">完成進度</span>
-                    <strong
-                      className={`cal-progress-pct ${workPercent === 100 && workTotalCount > 0 ? 'done' : ''}`}
-                    >
-                      {workDoneCount} / {workTotalCount} · {workPercent}%
-                    </strong>
+                    <div className="cal-progress-head-left">
+                      <span className="cal-progress-title">完成進度</span>
+                      <strong
+                        className={`cal-progress-pct ${workPercent === 100 && workTotalCount > 0 ? 'done' : ''}`}
+                      >
+                        {workDoneCount} / {workTotalCount} · {workPercent}%
+                      </strong>
+                    </div>
+                    <div className="cal-work-head-actions">
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm cal-work-copy-btn"
+                        onClick={() => void handleSyncJiraWork(selectedDate, false)}
+                        disabled={syncingJira}
+                        title="同步 Jira 卡片狀態並更新單日工作清單事件"
+                      >
+                        <IconRefresh size={11} />
+                        {syncingJira ? '同步中...' : '同步 Jira'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn-secondary btn-sm cal-work-copy-btn ${copiedWorkList ? 'is-copied' : ''}`}
+                        onClick={handleCopyWorkList}
+                        disabled={visibleWorkTasks.length === 0 && !workRelation.trim()}
+                        title="複製清單（含 [IEINBUIS-*] Jira 超連結）"
+                      >
+                        {copiedWorkList ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                        {copiedWorkList ? '已複製' : '複製清單'}
+                      </button>
+                    </div>
                   </div>
                   <div className="cal-progress-track">
                     <div
@@ -1377,179 +1596,464 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify }) => {
                       style={{ width: `${workPercent}%` }}
                     />
                   </div>
-                  {workSubTotal > 0 && (
-                    <div className="cal-progress-sub">
-                      子步驟 {workSubDone} / {workSubTotal}
-                    </div>
-                  )}
                 </div>
 
-                <button
-                  type="button"
-                  className="btn-primary cal-grill-launch-btn"
-                  onClick={() => setGrillOpen(true)}
-                >
-                  <IconSparkle size={14} />
-                  與 Gemini 討論新增工作
-                </button>
-
-                <div className="cal-work-list">
-                  {workTasks.map((task) => {
-                    const isExpanded = Boolean(expandedWorkIds[task.id]);
-                    const subDone = task.subtasks.filter((s) => s.done).length;
-                    const subTotal = task.subtasks.length;
-                    return (
-                      <div
-                        key={task.id}
-                        className={`cal-work-card ${task.done ? 'is-done' : ''}`}
-                      >
-                        <div className="cal-work-card-head">
-                          <label className="cal-work-check">
-                            <input
-                              type="checkbox"
-                              checked={task.done}
-                              onChange={() => handleToggleWorkTask(task.id)}
-                            />
-                            <span className="cal-work-title">{task.title}</span>
-                          </label>
-                          <div className="cal-work-head-btns">
-                            <button
-                              type="button"
-                              className="btn-icon sm"
-                              onClick={() =>
-                                setExpandedWorkIds((prev) => ({
-                                  ...prev,
-                                  [task.id]: !prev[task.id],
-                                }))
-                              }
-                              aria-label="展開或收合細節"
+                {visibleWorkTasks.length === 0 ? (
+                  <div className="cal-empty-hint">
+                    目前尚無當日工作項目，請點擊上方「同步 Jira」拉取最新清單。
+                  </div>
+                ) : (
+                  <div className="cal-checklist">
+                    {visibleWorkTasks.map((task) => {
+                      const jumpKey = task.jiraKey ?? null;
+                      const statusLabel = task.jiraStatus || (task.done ? 'Done' : 'In Progress');
+                      const cardPct = computeTaskPercent(task);
+                      return (
+                        <div
+                          key={task.id}
+                          className={`cal-check-item cal-work-flat-item ${task.done ? 'is-done' : ''}`}
+                          onClick={() => onOpenJiraIssue?.(jumpKey)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (isPlainEnter(e)) {
+                              e.preventDefault();
+                              onOpenJiraIssue?.(jumpKey);
+                            }
+                          }}
+                          title="點擊前往 Jira 分頁檢視或編輯此卡片與 Sub-tasks"
+                        >
+                          <div className="cal-check-main">
+                            <span
+                              className={`cal-work-state-ico ${task.done ? 'is-done' : ''}`}
+                              aria-hidden="true"
                             >
-                              {isExpanded ? (
-                                <IconChevronDown size={13} />
-                              ) : (
-                                <IconChevronRight size={13} />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-icon sm cal-food-del-btn"
-                              onClick={() => handleDeleteWorkTask(task.id)}
-                              aria-label={`刪除 ${task.title}`}
-                            >
-                              <IconTrash size={12} />
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="cal-work-meta">
-                          <span className={`cal-prio-pill ${task.priority}`}>
-                            {task.priority === 'high'
-                              ? '高'
-                              : task.priority === 'low'
-                                ? '低'
-                                : '中'}
-                          </span>
-                          {task.estimatedMinutes != null && (
-                            <span className="cal-meta-chip">{task.estimatedMinutes}m</span>
-                          )}
-                          {task.jiraKey && (
-                            <span className="cal-meta-chip jira">{task.jiraKey}</span>
-                          )}
-                          {subTotal > 0 && (
-                            <span className="cal-meta-chip">
-                              {subDone}/{subTotal}
+                              {task.done ? <IconCheck size={12} /> : '●'}
                             </span>
-                          )}
-                        </div>
-
-                        {isExpanded && (
-                          <div className="cal-work-detail">
-                            {task.definitionOfDone && (
-                              <div className="cal-work-dod">
-                                <strong>DoD：</strong>
-                                <span>{task.definitionOfDone}</span>
-                              </div>
-                            )}
-
-                            {task.subtasks.length > 0 && (
-                              <div className="cal-work-subtasks">
-                                {task.subtasks.map((sub) => (
-                                  <label
-                                    key={sub.id}
-                                    className={`cal-subtask-item ${sub.done ? 'is-done' : ''}`}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={sub.done}
-                                      onChange={() => handleToggleWorkSubtask(task.id, sub.id)}
-                                    />
-                                    <span>{sub.title}</span>
-                                  </label>
-                                ))}
-                              </div>
-                            )}
-
-                            {task.grillSummary && (
-                              <div className="cal-work-grill-note">
-                                <IconSparkle size={11} />
-                                <span>{task.grillSummary}</span>
-                              </div>
-                            )}
+                            <span className="cal-check-title">{task.title}</span>
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          <div className="cal-work-flat-right">
+                            <span className={`cal-work-pct-pill ${cardPct === 100 ? 'is-full' : ''}`}>
+                              {cardPct}%
+                            </span>
+                            <span
+                              className={`cal-check-tag ${task.done ? 'is-status-done' : ''}`}
+                            >
+                              {statusLabel}
+                            </span>
+                            <IconExternal size={11} className="cal-work-jump-ico" />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {workRelation.trim() && (
+                  <div className="cal-work-relation-box">
+                    <span className="cal-work-relation-label">關聯</span>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--ink-2)',
+                        lineHeight: 1.5,
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {workRelation}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
-
-          <footer className="cal-editor-foot">
-            <div className="cal-foot-left">
-              {hasExistingRecord && (
-                <button
-                  type="button"
-                  className="btn-danger-outline"
-                  onClick={handleDeleteDay}
-                  disabled={deleting || saving}
-                >
-                  <IconTrash size={13} />
-                  {deleting ? '清除中...' : '清除當日'}
-                </button>
-              )}
-              {hasLocalDraft && (
-                <button
-                  type="button"
-                  className="btn-ghost btn-sm"
-                  onClick={() => clearDateDraft(selectedDate)}
-                  disabled={saving}
-                >
-                  捨棄暫存
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleSave}
-              disabled={saving}
-            >
-              {dirty ? <IconSave size={14} /> : <IconCheck size={14} />}
-              {saving ? '儲存中...' : dirty ? '儲存紀錄' : '已儲存'}
-            </button>
-          </footer>
         </aside>
       </div>
 
-      <GeminiGrillModal
-        open={grillOpen}
-        dateKey={selectedDate}
-        existingWorkTitles={workTasks.map((w) => w.title)}
-        onClose={() => setGrillOpen(false)}
-        onConfirmAdd={handleAddGrilledWorkTask}
-        onNotify={onNotify}
-      />
+      {/* Minimalist Interval Progress Report × Google Slides Modal */}
+      {reportModalOpen && (
+        <div className="modal-backdrop" onClick={() => setReportModalOpen(false)}>
+          <div
+            className="modal-card cal-report-modal"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="區間進度報告"
+          >
+            <div className="cal-rpt-head">
+              <div className="cal-rpt-title-wrap">
+                <IconPresentation size={16} />
+                <h3>進度報告</h3>
+                <div className="cal-rpt-seg" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={reportTab === 'summary'}
+                    className={reportTab === 'summary' ? 'active' : ''}
+                    onClick={() => setReportTab('summary')}
+                  >
+                    進度摘要
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={reportTab === 'slides'}
+                    className={reportTab === 'slides' ? 'active' : ''}
+                    onClick={() => setReportTab('slides')}
+                  >
+                    Google 簡報
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-icon sm"
+                onClick={() => setReportModalOpen(false)}
+                aria-label="關閉"
+              >
+                <IconX size={15} />
+              </button>
+            </div>
+
+            {/* Compact Single-Row Range Strip */}
+            <div className="cal-rpt-range-strip">
+              <div className="cal-rpt-presets">
+                <button
+                  type="button"
+                  className="cal-rpt-chip-btn"
+                  onClick={() => {
+                    const b = getWeekBounds(todayKey, 0);
+                    setReportStart(b.start);
+                    setReportEnd(b.end);
+                    void loadIntervalReport(b.start, b.end);
+                  }}
+                >
+                  本週
+                </button>
+                <button
+                  type="button"
+                  className="cal-rpt-chip-btn"
+                  onClick={() => {
+                    const b = getWeekBounds(todayKey, -1);
+                    setReportStart(b.start);
+                    setReportEnd(b.end);
+                    void loadIntervalReport(b.start, b.end);
+                  }}
+                >
+                  上週
+                </button>
+                <button
+                  type="button"
+                  className="cal-rpt-chip-btn"
+                  onClick={() => {
+                    const b = getMonthBounds(currentMonth);
+                    setReportStart(b.start);
+                    setReportEnd(b.end);
+                    void loadIntervalReport(b.start, b.end);
+                  }}
+                >
+                  本月
+                </button>
+              </div>
+
+              <div className="cal-rpt-dates">
+                <input
+                  type="date"
+                  className="cal-rpt-date-input"
+                  value={reportStart}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setReportStart(next);
+                    if (next && reportEnd && next <= reportEnd) {
+                      void loadIntervalReport(next, reportEnd);
+                    }
+                  }}
+                />
+                <span className="cal-rpt-sep">–</span>
+                <input
+                  type="date"
+                  className="cal-rpt-date-input"
+                  value={reportEnd}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setReportEnd(next);
+                    if (reportStart && next && reportStart <= next) {
+                      void loadIntervalReport(reportStart, next);
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="cal-rpt-body">
+              {reportTab === 'summary' ? (
+                loadingReport && !reportData ? (
+                  <div className="cal-rpt-empty">彙整中...</div>
+                ) : !reportData ||
+                  (reportData.completedTasks.length === 0 &&
+                    reportData.inProgressTasks.length === 0) ? (
+                  <div className="cal-rpt-empty">此區間尚無工作紀錄</div>
+                ) : (
+                  <>
+                    {/* Minimal Stat Pills */}
+                    <div className="cal-rpt-stats">
+                      <span className="cal-rpt-stat-pill done">
+                        已完成 {reportData.completedTasks.length}
+                      </span>
+                      <span className="cal-rpt-stat-pill">
+                        推進中 {reportData.inProgressTasks.length}
+                      </span>
+                      <span className="cal-rpt-stat-pill subtle">
+                        區間子任務 +
+                        {[...reportData.completedTasks, ...reportData.inProgressTasks].reduce(
+                          (acc, t) => acc + (t.completedSubtasksInRange?.length ?? 0),
+                          0
+                        )}
+                      </span>
+                    </div>
+
+                    {/* Clean Unified Task Cards */}
+                    <div className="cal-rpt-task-list">
+                      {[...reportData.completedTasks, ...reportData.inProgressTasks].map((t) => {
+                        const cleanTitle = t.title
+                          .replace(new RegExp(`^\\[${t.key}\\]\\s*`, 'i'), '')
+                          .trim();
+                        return (
+                          <div
+                            key={t.key}
+                            className={`cal-rpt-task-card ${t.done ? 'is-done' : ''}`}
+                          >
+                            <div className="cal-rpt-task-head">
+                              <div className="cal-rpt-task-main">
+                                {t.jiraUrl ? (
+                                  <a
+                                    href={t.jiraUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="cal-rpt-key"
+                                  >
+                                    {t.key}
+                                  </a>
+                                ) : (
+                                  <span className="cal-rpt-key">{t.key}</span>
+                                )}
+                                <span className="cal-rpt-task-name">{cleanTitle || t.title}</span>
+                              </div>
+                              <div className="cal-rpt-task-progress">
+                                <span className="cal-rpt-bar">
+                                  <span
+                                    className={`cal-rpt-bar-fill ${t.completionPercent === 100 ? 'done' : ''}`}
+                                    style={{ width: `${t.completionPercent}%` }}
+                                  />
+                                </span>
+                                <strong className="cal-rpt-pct">{t.completionPercent}%</strong>
+                              </div>
+                            </div>
+
+                            {t.completedSubtasksInRange && t.completedSubtasksInRange.length > 0 && (
+                              <ul className="cal-rpt-sublist">
+                                {t.completedSubtasksInRange.map((s, idx) => (
+                                  <li key={`${t.key}-sub-${idx}`}>
+                                    <span className="cal-rpt-sub-date">
+                                      {shortMd(s.completedAt)}
+                                    </span>
+                                    <span>{s.title}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )
+              ) : (
+                /* Minimalist Google Slides Panel */
+                <div className="cal-rpt-slides">
+                  <div className="cal-rpt-slides-mode">
+                    <button
+                      type="button"
+                      className={`cal-rpt-chip-btn ${slidesMode === 'create_from_template' ? 'active' : ''}`}
+                      onClick={() => setSlidesMode('create_from_template')}
+                    >
+                      依模板新建
+                    </button>
+                    <button
+                      type="button"
+                      className={`cal-rpt-chip-btn ${slidesMode === 'update_existing' ? 'active' : ''}`}
+                      onClick={() => setSlidesMode('update_existing')}
+                    >
+                      更新既有簡報
+                    </button>
+                  </div>
+
+                  {slidesMode === 'create_from_template' ? (
+                    <>
+                      {slidesConfig?.templateId && !editingTemplateUrl ? (
+                        <div className="cal-rpt-tpl-pill">
+                          <span>✓ 已綁定固定模板</span>
+                          <button
+                            type="button"
+                            className="cal-rpt-link-btn"
+                            onClick={() => setEditingTemplateUrl(true)}
+                          >
+                            變更
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="cal-rpt-inline-row">
+                          <input
+                            type="url"
+                            className="ui-input sm"
+                            placeholder="貼上固定模板 Google 簡報連結"
+                            value={templateUrlInput}
+                            onChange={(e) => setTemplateUrlInput(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={async () => {
+                              await handleSaveSlidesConfig();
+                              setEditingTemplateUrl(false);
+                            }}
+                            disabled={savingSlidesCfg}
+                          >
+                            <IconSave size={12} />
+                            儲存
+                          </button>
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        className="ui-input sm"
+                        value={slidesTitleInput}
+                        onChange={(e) => setSlidesTitleInput(e.target.value)}
+                        placeholder={`工作進度報告 ${reportStart} ～ ${reportEnd}`}
+                      />
+                    </>
+                  ) : (
+                    <input
+                      type="url"
+                      className="ui-input sm"
+                      value={existingSlidesUrlInput}
+                      onChange={(e) => setExistingSlidesUrlInput(e.target.value)}
+                      placeholder="貼上既有 Google 簡報連結（依原版型直接更新）"
+                    />
+                  )}
+
+                  <input
+                    type="text"
+                    className="ui-input sm"
+                    value={slidesExtraInput}
+                    onChange={(e) => setSlidesExtraInput(e.target.value)}
+                    placeholder="補充指示（選填）"
+                  />
+
+                  <div className="cal-rpt-slides-go">
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={handleRunSlidesReport}
+                      disabled={
+                        runningSlides ||
+                        (slidesMode === 'create_from_template' && !slidesConfig?.templateId) ||
+                        (slidesMode === 'update_existing' && !existingSlidesUrlInput.trim())
+                      }
+                    >
+                      <IconPresentation size={13} />
+                      <span>
+                        {runningSlides
+                          ? '產生簡報中...'
+                          : slidesMode === 'create_from_template'
+                            ? '依模板產生簡報'
+                            : '更新此簡報'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {slidesResult && (
+                    <div className={`cal-slides-result ${slidesResult.ok ? 'is-ok' : 'is-err'}`}>
+                      <div className="cal-slides-result-head">
+                        <span>{slidesResult.message}</span>
+                        {slidesResult.presentationUrl && (
+                          <a
+                            href={slidesResult.presentationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-primary btn-sm"
+                          >
+                            <IconExternal size={12} />
+                            開啟簡報
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {slidesConfig && slidesConfig.recentPresentations.length > 0 && (
+                    <div className="cal-slides-history">
+                      <span className="cal-slides-history-label">最近簡報</span>
+                      <div className="cal-slides-history-list">
+                        {slidesConfig.recentPresentations.slice(0, 3).map((item) => (
+                          <div key={item.presentationId} className="cal-slides-history-item">
+                            <a href={item.url} target="_blank" rel="noopener noreferrer">
+                              <IconExternal size={11} />
+                              <span>{item.title}</span>
+                            </a>
+                            <button
+                              type="button"
+                              className="cal-rpt-link-btn"
+                              onClick={() => {
+                                setSlidesMode('update_existing');
+                                setExistingSlidesUrlInput(item.url);
+                              }}
+                            >
+                              代入
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {reportTab === 'summary' && (
+              <div className="cal-rpt-foot">
+                <div className="cal-rpt-foot-left">
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm"
+                    onClick={() => void handleCopyReport('list')}
+                    disabled={!reportData}
+                  >
+                    <IconCopy size={12} />
+                    複製清單
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => void handleCopyReport('markdown')}
+                    disabled={!reportData}
+                  >
+                    Markdown
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => setReportTab('slides')}
+                >
+                  <IconPresentation size={12} />
+                  Google 簡報 →
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

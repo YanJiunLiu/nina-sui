@@ -1,18 +1,23 @@
 pub mod antigravity;
 pub mod calendar;
 pub mod cli;
+pub mod custom_tabs;
 pub mod fs_browser;
+pub mod gcal;
 pub mod gdrive_sync;
+pub mod gitlab;
 pub mod hooks_installer;
 pub mod jira;
+pub mod mcp;
 pub mod pikmin;
 pub mod remote_sources;
 pub mod server;
 pub mod settings;
 pub mod static_store;
+pub mod token_quota;
 
 use clap::Parser;
-use cli::{Cli, Commands, HooksAction};
+use cli::{Cli, Commands, HooksAction, McpAction};
 use std::env;
 use std::io::Read;
 use std::path::PathBuf;
@@ -95,6 +100,101 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         },
+
+        Commands::Mcp { repo, action } => match action {
+            None => {
+                let repo_root = resolve_repo_root(repo)?;
+                mcp::run_stdio_mcp_server(&repo_root)?;
+            }
+            Some(McpAction::Install { repo: sub_repo }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                let exe = env::current_exe()?;
+                let status = mcp::install_mcp_config(&exe, &repo_root)?;
+                println!(
+                    "✅ 已註冊 nina-sui MCP Server 至 {}",
+                    status.config_path
+                );
+            }
+            Some(McpAction::Status) => {
+                let status = mcp::mcp_install_status();
+                let badge = if status.installed {
+                    "🟢 已註冊"
+                } else {
+                    "⚪ 未註冊"
+                };
+                println!(
+                    "nina-sui MCP 狀態：{} ({})",
+                    badge, status.config_path
+                );
+            }
+            Some(McpAction::ExecGcal {
+                repo: sub_repo,
+                month,
+            }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                match mcp::exec_gcal_sync_fast(&repo_root, month.as_deref()).await {
+                    Ok(summary) => println!("{summary}"),
+                    Err(err) => {
+                        eprintln!("ERR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some(McpAction::ExecGdrive {
+                repo: sub_repo,
+                groups,
+            }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                let group_list: Option<Vec<String>> = groups.map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                });
+                match mcp::exec_gdrive_sync_fast(&repo_root, group_list.as_deref()).await {
+                    Ok(summary) => println!("{summary}"),
+                    Err(err) => {
+                        eprintln!("ERR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some(McpAction::ExecGdriveRestore { repo: sub_repo }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                match mcp::exec_gdrive_restore_fast(&repo_root).await {
+                    Ok(summary) => println!("{summary}"),
+                    Err(err) => {
+                        eprintln!("ERR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some(McpAction::ExecWikiSync { repo: sub_repo }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                match mcp::exec_wiki_sync_fast(&repo_root).await {
+                    Ok(summary) => println!("{summary}"),
+                    Err(err) => {
+                        eprintln!("ERR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some(McpAction::ExecWikiPullInbox { repo: sub_repo }) => {
+                let repo_root = resolve_repo_root(sub_repo.or(repo))?;
+                match mcp::exec_wiki_pull_inbox_fast(&repo_root).await {
+                    Ok(summary) => println!("{summary}"),
+                    Err(err) => {
+                        eprintln!("ERR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        },
+
+        Commands::Bridge { port, repo } => {
+            let repo_root = resolve_repo_root(repo)?;
+            mcp::start_host_bridge_server(&repo_root, port).await?;
+        }
     }
 
     Ok(())

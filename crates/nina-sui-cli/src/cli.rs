@@ -61,6 +61,64 @@ pub enum Commands {
         #[command(subcommand)]
         action: HooksAction,
     },
+
+    /// 啟動 nina-sui 本機 MCP Server（供 Antigravity Gemini 連動 Google Calendar / Drive）或管理 MCP 設定
+    Mcp {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+
+    /// 於本機啟動輕量 MCP Bridge，讓 Docker 容器內的 nina-sui 也能一鍵驅動本機 Antigravity CLI (agy)
+    Bridge {
+        #[arg(long, default_value = "4174", help = "本機 Bridge 監聽 Port（僅綁定 127.0.0.1）")]
+        port: u16,
+
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum McpAction {
+    /// 自動寫入 ~/.gemini/config/mcp_config.json 與 ~/.gemini/antigravity/mcp_config.json 註冊 nina-sui MCP Server
+    Install {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+    },
+    /// 檢查 nina-sui MCP Server 註冊狀態
+    Status,
+    /// 在已驗證的 Antigravity 環境內以純 Rust 並行執行 Google Calendar 雙向同步（單輪極速模式）
+    ExecGcal {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+        #[arg(long, help = "月份 YYYY-MM（預設當月）")]
+        month: Option<String>,
+    },
+    /// 在已驗證的 Antigravity 環境內以純 Rust 並行手動上傳 zdoc 至 Google Drive（單輪極速模式）
+    ExecGdrive {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+        #[arg(long, help = "逗號分隔的指定 zdoc 類群（如 zdoc/A,zdoc/B）")]
+        groups: Option<String>,
+    },
+    /// 從 Google Drive 一鍵拉取還原 zdoc 與跨電腦去敏工作區資料（新電腦快速同步）
+    ExecGdriveRestore {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+    },
+    /// 一鍵產出並增量同步跨端知識庫 nina-sui-wiki 至 Google Drive
+    ExecWikiSync {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+    },
+    /// 從 Google Drive 拉取遠端 Antigravity 回寫之 nina-sui-wiki/04-INBOX-UPDATES 至本地 zdoc/inbox/
+    ExecWikiPullInbox {
+        #[arg(long, help = "專案根目錄（預設為當前目錄）")]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

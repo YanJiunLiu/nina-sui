@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isImeComposing, isPlainEnter } from '../utils/ime';
 import type {
   CopyToZdocResponse,
   CreateFolderResponse,
@@ -6,6 +7,7 @@ import type {
   FolderGroup,
   GDriveSyncPlan,
   RenameEntryResponse,
+  StaticBatchDeleteResponse,
   StaticTreeNode,
   StaticTreeResponse,
 } from '../types/companion';
@@ -108,6 +110,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
+  const [sidebarScope, setSidebarScope] = useState<'local' | 'remote'>('local');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -138,6 +141,12 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [pendingDelete, setPendingDelete] = useState<StaticTreeNode | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshingRemoteId, setRefreshingRemoteId] = useState<string | null>(null);
+
+  // Batch delete state for local & remote brain / conversations
+  const [batchGroup, setBatchGroup] = useState<string | null>(null);
+  const [batchSelected, setBatchSelected] = useState<Record<string, boolean>>({});
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   // Instant hover tooltip for full unwrapped directory/file names
   const [hoverTip, setHoverTip] = useState<{
@@ -177,10 +186,34 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     }
   }, [renamingNode]);
 
-  const writableFolders = useMemo(
-    () => roots.filter((r) => r.kind === 'folder' && (r.source === 'zdoc' || r.source === 'workspace')),
-    [roots]
-  );
+  const { writableFolders, remoteZdocRoots } = useMemo(() => {
+    const localOut: StaticTreeNode[] = [];
+    const remoteOut: StaticTreeNode[] = [];
+    const rZdocRoots: StaticTreeNode[] = [];
+    const walk = (nodes: StaticTreeNode[]) => {
+      for (const n of nodes) {
+        if (n.kind !== 'folder') continue;
+        if (n.source === 'zdoc' || n.source === 'workspace') {
+          localOut.push(n);
+        } else if (n.source === 'remote-zdoc-root') {
+          rZdocRoots.push(n);
+        } else if (
+          n.source === 'remote-zdoc' ||
+          (n.source === 'remote' && n.path.split('/').length >= 3)
+        ) {
+          remoteOut.push(n);
+        }
+        if (n.children && n.children.length > 0 && n.source.startsWith('remote')) {
+          walk(n.children);
+        }
+      }
+    };
+    walk(roots);
+    return {
+      writableFolders: sidebarScope === 'remote' ? remoteOut : localOut,
+      remoteZdocRoots: rZdocRoots,
+    };
+  }, [roots, sidebarScope]);
 
   const filteredRoots = useMemo(() => {
     const byGroup =
@@ -283,6 +316,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       if (mode === 'subfolder') {
         const def = presetTarget || writableFolders[0]?.path || '';
         setTargetFolder(def);
+      } else if (mode === 'zdoc-group') {
+        const defaultZdocRoot =
+          presetTarget ||
+          (sidebarScope === 'remote' ? remoteZdocRoots[0]?.path || 'zdoc' : 'zdoc');
+        setTargetFolder(defaultZdocRoot);
       }
       window.setTimeout(() => createInputRef.current?.focus(), 20);
     }
@@ -307,10 +345,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     try {
       if (createMode === 'zdoc-group') {
         const cleanGroup = cleaned.replace(/^zdoc\//i, '');
+        const parentForZdoc = targetFolder && targetFolder.startsWith('remote/') ? targetFolder : 'zdoc';
         const res = await fetch('/api/static/folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: cleanGroup, parentPath: 'zdoc' }),
+          body: JSON.stringify({ name: cleanGroup, parentPath: parentForZdoc }),
         });
         if (!res.ok) throw new Error(await readErrorMessage(res, `HTTP ${res.status}`));
         const created: CreateFolderResponse = await res.json();
@@ -512,19 +551,29 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
 
   const renderNodeMenu = (node: StaticTreeNode, isRoot: boolean) => {
     if (openMenuPath !== node.path) return null;
+    const isWritableFolder =
+      node.kind === 'folder' &&
+      (node.source === 'zdoc' ||
+        node.source === 'workspace' ||
+        node.source === 'remote-zdoc-root' ||
+        node.source === 'remote-zdoc' ||
+        node.source === 'remote');
     const canCopyToZdoc =
       node.kind === 'file' &&
       (node.source === 'conversation' ||
         node.source === 'antigravity' ||
-        node.source === 'remote');
+        node.source === 'remote' ||
+        node.source === 'remote-brain' ||
+        node.source === 'remote-conversation');
     const canRename =
       node.deletable &&
       node.source !== 'conversation' &&
-      !(isRoot && node.source === 'antigravity');
+      node.source !== 'remote-conversation' &&
+      !(isRoot && (node.source === 'antigravity' || node.source === 'remote-brain'));
 
     return (
       <div className="popover-menu" onClick={(e) => e.stopPropagation()}>
-        {node.kind === 'folder' && (node.source === 'zdoc' || node.source === 'workspace') && (
+        {isWritableFolder && (
           <>
             <button
               type="button"
@@ -555,7 +604,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
 
         {canCopyToZdoc && (
           <>
-            <div className="popover-sublabel">複製歸檔至 zdoc</div>
+            <div className="popover-sublabel">複製歸檔至本機 zdoc</div>
             {zdocGroupIds.length === 0 ? (
               <button
                 type="button"
@@ -609,9 +658,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             >
               <IconTrash size={14} />
               <span>
-                {node.source === 'conversation'
+                {node.source === 'conversation' || node.source === 'remote-conversation'
                   ? '刪除對話紀錄'
-                  : isRoot && node.source === 'antigravity'
+                  : isRoot && (node.source === 'antigravity' || node.source === 'remote-brain')
                     ? '刪除 brain 資料夾'
                     : `刪除${node.kind === 'folder' ? '資料夾' : '檔案'}`}
               </span>
@@ -640,26 +689,98 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     });
   };
 
-  const renderNode = (node: StaticTreeNode, depth: number, isRoot: boolean) => {
+  const handleToggleBatchGroup = (groupKey: string) => {
+    setBatchConfirmOpen(false);
+    setBatchSelected({});
+    setBatchGroup((curr) => (curr === groupKey ? null : groupKey));
+  };
+
+  const handleToggleBatchItem = (path: string) => {
+    setBatchConfirmOpen(false);
+    setBatchSelected((prev) => ({ ...prev, [path]: !prev[path] }));
+  };
+
+  const handleBatchSelectAll = (items: StaticTreeNode[], selectAll: boolean) => {
+    setBatchConfirmOpen(false);
+    if (!selectAll) {
+      setBatchSelected({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const item of items) {
+      next[item.path] = true;
+    }
+    setBatchSelected(next);
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    const paths = Object.entries(batchSelected)
+      .filter(([, checked]) => checked)
+      .map(([p]) => p);
+    if (paths.length === 0) return;
+
+    setBatchDeleting(true);
+    try {
+      const res = await fetch('/api/static/batch-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res, `HTTP ${res.status}`));
+      const result: StaticBatchDeleteResponse = await res.json();
+      if (result.failedCount === 0) {
+        onNotify(`已批量刪除 ${result.deletedCount} 個項目`);
+      } else {
+        onNotify(
+          `已刪除 ${result.deletedCount} 個項目，${result.failedCount} 個失敗`,
+          true
+        );
+      }
+      setBatchSelected({});
+      setBatchConfirmOpen(false);
+      setBatchGroup(null);
+      if (selectedFilePath && result.deleted.some((d) => selectedFilePath === d || selectedFilePath.startsWith(`${d}/`))) {
+        onDeletedPath(selectedFilePath, 'file');
+      } else {
+        onRefresh();
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? `批量刪除失敗：${err.message}` : '批量刪除失敗', true);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  const renderNode = (
+    node: StaticTreeNode,
+    depth: number,
+    isRoot: boolean,
+    inBatchMode = false
+  ) => {
     const isFolder = node.kind === 'folder';
     const isCollapsed = search.trim() ? false : !!collapsed[node.path];
     const isSelectedFile = !isFolder && selectedFilePath === node.path;
     const isSelectedChapter = isRoot && isFolder && selectedChapterId === node.id;
     const isRenaming = renamingNode?.path === node.path;
+    const isBatchChecked = inBatchMode && isRoot && Boolean(batchSelected[node.path]);
     const ft = getFileTypeMeta(node.fileType);
     const hasMenu =
-      node.deletable ||
-      (node.kind === 'file' &&
-        (node.source === 'conversation' ||
-          node.source === 'antigravity' ||
-          node.source === 'remote'));
+      !inBatchMode &&
+      (node.deletable ||
+        node.source === 'remote-zdoc-root' ||
+        (node.kind === 'file' &&
+          (node.source === 'conversation' ||
+            node.source === 'antigravity' ||
+            node.source === 'remote' ||
+            node.source === 'remote-brain' ||
+            node.source === 'remote-conversation')));
 
     return (
       <div key={node.path}>
         <div
           className={`tree-row ${isRoot ? 'is-root' : ''} ${
             isSelectedChapter ? 'active-chapter' : ''
-          } ${isSelectedFile ? 'active-file' : ''}`}
+          } ${isSelectedFile ? 'active-file' : ''} ${isBatchChecked ? 'is-batch-checked' : ''}`}
           style={{ paddingLeft: `${(isFolder ? 6 : 16) + depth * 14}px` }}
           onMouseEnter={(e) => {
             if (!isRenaming && openMenuPath !== node.path) {
@@ -670,6 +791,10 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             setHoverTip((curr) => (curr?.pathText === (node.physicalPath || node.path) ? null : curr));
           }}
           onClick={() => {
+            if (inBatchMode && isRoot) {
+              handleToggleBatchItem(node.path);
+              return;
+            }
             if (isRenaming) return;
             setHoverTip(null);
             if (isFolder) {
@@ -681,10 +806,12 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           }}
           onKeyDown={(e) => {
             if (
+              !inBatchMode &&
               e.key === 'F2' &&
               node.deletable &&
               node.source !== 'conversation' &&
-              !(isRoot && node.source === 'antigravity') &&
+              node.source !== 'remote-conversation' &&
+              !(isRoot && (node.source === 'antigravity' || node.source === 'remote-brain')) &&
               !isRenaming
             ) {
               e.preventDefault();
@@ -695,6 +822,17 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           tabIndex={0}
           title={`${node.name}\n${node.physicalPath || node.path}`}
         >
+          {inBatchMode && isRoot && (
+            <input
+              type="checkbox"
+              className="tree-batch-checkbox"
+              checked={isBatchChecked}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => handleToggleBatchItem(node.path)}
+              aria-label={`選取 ${node.name}`}
+            />
+          )}
+
           {isFolder && (
             <button
               type="button"
@@ -712,7 +850,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           <span className="tree-node-icon">
             {isFolder ? (
               isCollapsed ? <IconFolder size={15} /> : <IconFolderOpen size={15} />
-            ) : node.source === 'conversation' ? (
+            ) : node.source === 'conversation' || node.source === 'remote-conversation' ? (
               <IconMessage size={14} />
             ) : (
               <FileTypeIcon fileType={node.fileType} size={14} />
@@ -729,10 +867,10 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               onChange={(e) => setRenameDraft(e.target.value)}
               onBlur={handleRenameSubmit}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (isPlainEnter(e)) {
                   e.preventDefault();
                   handleRenameSubmit();
-                } else if (e.key === 'Escape') {
+                } else if (e.key === 'Escape' && !isImeComposing(e)) {
                   setRenamingNode(null);
                 }
               }}
@@ -742,7 +880,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           )}
 
           {!isRenaming && isFolder && <span className="tree-node-count">{node.fileCount}</span>}
-          {!isRenaming && !isFolder && node.source !== 'conversation' && (
+          {!isRenaming && !isFolder && node.source !== 'conversation' && node.source !== 'remote-conversation' && (
             <span className={`ft-tag ${ft.cls}`}>{ft.tag}</span>
           )}
 
@@ -769,11 +907,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         {pendingDelete?.path === node.path && (
           <div className="tree-confirm-bar" onClick={(e) => e.stopPropagation()}>
             <div className="tree-confirm-msg">
-              {node.source === 'conversation' ? (
+              {node.source === 'conversation' || node.source === 'remote-conversation' ? (
                 <>
                   確定刪除對話紀錄「<strong>{node.name}</strong>」？（將移除對話日誌，不影響 brain 產出檔）
                 </>
-              ) : isRoot && node.source === 'antigravity' ? (
+              ) : isRoot && (node.source === 'antigravity' || node.source === 'remote-brain') ? (
                 <>
                   確定刪除 brain 資料夾「<strong>{node.name}</strong>」（含目錄內全部檔案）？
                 </>
@@ -865,6 +1003,24 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           <span className="tree-group-cnt">
             {singleRootNode ? singleRootNode.fileCount : groupRoots.length}
           </span>
+          {(group.id === 'conversations' || group.id === 'brain') && groupRoots.length > 0 && (
+            <button
+              type="button"
+              className={`tree-group-batch-btn ${batchGroup === group.id ? 'active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isGroupCollapsed) {
+                  setCollapsedGroups((p) => ({ ...p, [group.id]: false }));
+                }
+                handleToggleBatchGroup(group.id as 'conversations' | 'brain');
+              }}
+              title={batchGroup === group.id ? '結束批量刪除' : `批量刪除 ${group.id}`}
+              aria-label={`批量刪除 ${group.id}`}
+            >
+              <IconTrash size={11} />
+              <span>{batchGroup === group.id ? '完成' : '批量'}</span>
+            </button>
+          )}
           {isZdocGroup && singleRootNode && (
             <button
               type="button"
@@ -898,6 +1054,61 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
 
         {!isGroupCollapsed && (
           <div>
+            {batchGroup === group.id && (group.id === 'conversations' || group.id === 'brain') && (
+              <div className="tree-batch-bar" onClick={(e) => e.stopPropagation()}>
+                {(() => {
+                  const selectedCnt = groupRoots.filter((r) => batchSelected[r.path]).length;
+                  const allSelected =
+                    groupRoots.length > 0 && selectedCnt === groupRoots.length;
+                  return (
+                    <>
+                      <div className="tree-batch-row">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => handleBatchSelectAll(groupRoots, !allSelected)}
+                        >
+                          {allSelected ? '取消全選' : '全選'}
+                        </button>
+                        <span className="tree-batch-cnt">已選 {selectedCnt} 項</span>
+                        <button
+                          type="button"
+                          className="btn-danger btn-sm"
+                          disabled={selectedCnt === 0 || batchDeleting}
+                          onClick={() => setBatchConfirmOpen(true)}
+                        >
+                          <IconTrash size={11} />
+                          刪除 ({selectedCnt})
+                        </button>
+                      </div>
+                      {batchConfirmOpen && selectedCnt > 0 && (
+                        <div className="tree-batch-confirm">
+                          <span>確定永久刪除這 {selectedCnt} 個項目？</span>
+                          <div className="tree-batch-confirm-btns">
+                            <button
+                              type="button"
+                              className="btn-secondary btn-sm"
+                              onClick={() => setBatchConfirmOpen(false)}
+                              disabled={batchDeleting}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-danger btn-sm"
+                              onClick={handleConfirmBatchDelete}
+                              disabled={batchDeleting}
+                            >
+                              {batchDeleting ? '刪除中...' : '確認刪除'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             {isRemoteGroup && remoteMeta && !remoteMeta.connected ? (
               <div className="tree-remote-err-hint">
                 連線異常：{remoteMeta.lastError || '無法連線至遠端伺服器'}
@@ -913,23 +1124,273 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             ) : isZdocGroup && singleRootNode ? (
               <>{renderNode(singleRootNode, 0, true)}</>
             ) : isRemoteGroup && singleRootNode ? (
-              <>
-                {singleRootNode.children.length === 0 ? (
-                  <div className="tree-group-drop-hint">遠端目錄內尚無檔案</div>
-                ) : (
-                  singleRootNode.children.map((child) => renderNode(child, 0, false))
-                )}
-              </>
+              (() => {
+                const remoteChildren = singleRootNode.children ?? [];
+                const rConv = remoteChildren.find((c) => c.source === 'remote-conversations-root');
+                const rBrain = remoteChildren.find((c) => c.source === 'remote-brain-root');
+                const rZdoc = remoteChildren.find((c) => c.source === 'remote-zdoc-root');
+                const rOthers = remoteChildren.filter(
+                  (c) =>
+                    c.source !== 'remote-conversations-root' &&
+                    c.source !== 'remote-brain-root' &&
+                    c.source !== 'remote-zdoc-root'
+                );
+
+                const zdocDotColors = ['#2563eb', '#059669', '#d97706', '#db2777', '#7c3aed', '#0891b2'];
+                const rZdocFolders = (rZdoc?.children ?? []).filter((c) => c.kind === 'folder');
+                const rZdocLooseFiles = (rZdoc?.children ?? []).filter((c) => c.kind !== 'folder');
+
+                const renderRemoteSysSub = (
+                  subRoot: StaticTreeNode | undefined,
+                  label: string,
+                  iconKind: 'conv' | 'brain',
+                  color: string,
+                  emptyText: string
+                ) => {
+                  if (!subRoot) return null;
+                  const subKey = subRoot.path;
+                  const subItems = subRoot.children ?? [];
+                  const subCollapsed = !search.trim() && !!collapsedGroups[subKey];
+                  const inSubBatch = batchGroup === subKey;
+                  const selectedCnt = subItems.filter((r) => batchSelected[r.path]).length;
+                  const allSelected = subItems.length > 0 && selectedCnt === subItems.length;
+                  return (
+                    <div key={subKey} className="tree-group">
+                      <div
+                        className="tree-group-head"
+                        onClick={() =>
+                          setCollapsedGroups((p) => ({ ...p, [subKey]: !p[subKey] }))
+                        }
+                      >
+                        {subCollapsed ? (
+                          <IconChevronRight size={13} />
+                        ) : (
+                          <IconChevronDown size={13} />
+                        )}
+                        {iconKind === 'conv' ? (
+                          <IconMessage size={13} style={{ color, flexShrink: 0 }} />
+                        ) : (
+                          <IconSparkle size={13} style={{ color, flexShrink: 0 }} />
+                        )}
+                        <span className="tree-group-label">{label}</span>
+                        <span className="tree-group-cnt">{subItems.length}</span>
+                        {subItems.length > 0 && (
+                          <button
+                            type="button"
+                            className={`tree-group-batch-btn ${inSubBatch ? 'active' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (subCollapsed) {
+                                setCollapsedGroups((p) => ({ ...p, [subKey]: false }));
+                              }
+                              handleToggleBatchGroup(subKey);
+                            }}
+                            title={inSubBatch ? '結束批量刪除' : `批量刪除遠端 ${label}`}
+                          >
+                            <IconTrash size={11} />
+                            <span>{inSubBatch ? '完成' : '批量'}</span>
+                          </button>
+                        )}
+                      </div>
+                      {!subCollapsed && (
+                        <div>
+                          {inSubBatch && (
+                            <div className="tree-batch-bar" onClick={(e) => e.stopPropagation()}>
+                              <div className="tree-batch-row">
+                                <button
+                                  type="button"
+                                  className="btn-ghost btn-sm"
+                                  onClick={() => handleBatchSelectAll(subItems, !allSelected)}
+                                >
+                                  {allSelected ? '取消全選' : '全選'}
+                                </button>
+                                <span className="tree-batch-cnt">已選 {selectedCnt} 項</span>
+                                <button
+                                  type="button"
+                                  className="btn-danger btn-sm"
+                                  disabled={selectedCnt === 0 || batchDeleting}
+                                  onClick={() => setBatchConfirmOpen(true)}
+                                >
+                                  <IconTrash size={11} />
+                                  刪除 ({selectedCnt})
+                                </button>
+                              </div>
+                              {batchConfirmOpen && selectedCnt > 0 && (
+                                <div className="tree-batch-confirm">
+                                  <span>確定永久刪除遠端這 {selectedCnt} 個項目？</span>
+                                  <div className="tree-batch-confirm-btns">
+                                    <button
+                                      type="button"
+                                      className="btn-secondary btn-sm"
+                                      onClick={() => setBatchConfirmOpen(false)}
+                                      disabled={batchDeleting}
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-danger btn-sm"
+                                      onClick={handleConfirmBatchDelete}
+                                      disabled={batchDeleting}
+                                    >
+                                      {batchDeleting ? '刪除中...' : '確認刪除'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {subItems.length === 0 ? (
+                            <div className="tree-group-drop-hint">{emptyText}</div>
+                          ) : (
+                            subItems.map((item) => renderNode(item, 0, true, inSubBatch))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                return (
+                  <div className="tree-remote-structured">
+                    {renderRemoteSysSub(
+                      rConv,
+                      'conversations（對話紀錄）',
+                      'conv',
+                      '#0891b2',
+                      '尚無偵測到遠端對話紀錄'
+                    )}
+                    {renderRemoteSysSub(
+                      rBrain,
+                      'brain（產出文件）',
+                      'brain',
+                      '#7c3aed',
+                      '尚無偵測到遠端 Brain 產出文件'
+                    )}
+
+                    {rZdoc && (
+                      <>
+                        <div className="tree-zdoc-bar">
+                          <div className="tree-zdoc-bar-top">
+                            <span className="tree-zdoc-bar-title">zdoc 文件庫</span>
+                            <span className="tree-group-cnt">{rZdoc.fileCount}</span>
+                          </div>
+                          <div className="tree-zdoc-bar-grid">
+                            <button
+                              type="button"
+                              className="tree-zdoc-action-btn"
+                              onClick={() => openCreateForm('zdoc-group', rZdoc.path)}
+                              title="新增遠端 zdoc 類群（如 zdoc/A）"
+                            >
+                              <IconPlus size={12} />
+                              <span>新增類群</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="tree-zdoc-action-btn"
+                              onClick={() => {
+                                if (rZdocFolders.length === 0) {
+                                  onNotify('請先建立至少一個遠端 zdoc 類群（如 zdoc/A）再上傳檔案', true);
+                                  openCreateForm('zdoc-group', rZdoc.path);
+                                } else {
+                                  openCreateForm('upload', rZdocFolders[0].path);
+                                }
+                              }}
+                              title="上傳檔案或圖片至遠端 zdoc 類群"
+                            >
+                              <IconUpload size={12} />
+                              <span>上傳檔案</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {rZdocFolders.length === 0 && rZdocLooseFiles.length === 0 ? (
+                          <button
+                            type="button"
+                            className="tree-zdoc-empty-cta"
+                            onClick={() => openCreateForm('zdoc-group', rZdoc.path)}
+                          >
+                            <IconPlus size={14} />
+                            <span>新增第一個 zdoc 類群（如 zdoc/A）</span>
+                          </button>
+                        ) : (
+                          <>
+                            {rZdocFolders.map((grpFolder, idx) => {
+                              const grpKey = grpFolder.path;
+                              const grpCollapsed = !search.trim() && !!collapsedGroups[grpKey];
+                              const dotColor = zdocDotColors[idx % zdocDotColors.length];
+                              return (
+                                <div key={grpKey} className="tree-group">
+                                  <div
+                                    className="tree-group-head"
+                                    onClick={() =>
+                                      setCollapsedGroups((p) => ({ ...p, [grpKey]: !p[grpKey] }))
+                                    }
+                                  >
+                                    {grpCollapsed ? (
+                                      <IconChevronRight size={13} />
+                                    ) : (
+                                      <IconChevronDown size={13} />
+                                    )}
+                                    <span
+                                      className="group-dot"
+                                      style={{ backgroundColor: dotColor }}
+                                    />
+                                    <span className="tree-group-label">
+                                      zdoc/{grpFolder.name}
+                                    </span>
+                                    <span className="tree-group-cnt">{grpFolder.fileCount}</span>
+                                    <button
+                                      type="button"
+                                      className="tree-group-quick-add"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openCreateForm('file', grpFolder.path);
+                                      }}
+                                      title={`在 zdoc/${grpFolder.name} 新增檔案`}
+                                      aria-label={`在 zdoc/${grpFolder.name} 新增檔案`}
+                                    >
+                                      <IconPlus size={12} />
+                                    </button>
+                                  </div>
+                                  {!grpCollapsed && (
+                                    <div>{renderNode(grpFolder, 0, true)}</div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {rZdocLooseFiles.length > 0 && (
+                              <div className="tree-group">
+                                {rZdocLooseFiles.map((fileNode) => renderNode(fileNode, 0, false))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {rOthers.length > 0 && (
+                      <div className="tree-group" style={{ marginTop: 8 }}>
+                        <div className="tree-zdoc-bar">
+                          <div className="tree-zdoc-bar-top">
+                            <span className="tree-zdoc-bar-title">遠端其他目錄</span>
+                            <span className="tree-group-cnt">{rOthers.length}</span>
+                          </div>
+                        </div>
+                        {rOthers.map((child) => renderNode(child, 0, false))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
             ) : (
-              groupRoots.map((root) => renderNode(root, 0, true))
+              groupRoots.map((root) => renderNode(root, 0, true, batchGroup === group.id))
             )}
           </div>
         )}
       </div>
     );
   };
-
-  const totalPendingGDrive = gdrivePlan?.pendingCount ?? 0;
 
   return (
     <aside className="folder-sidebar">
@@ -1018,14 +1479,55 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </div>
       </div>
 
-      {/* Layer 2: Compact Search + Group Filter */}
+      {/* Layer 2: Local / Remote Scope Switch + Compact Search + Group Filter */}
       <div className="sidebar-controls">
+        <div className="sidebar-scope-tabs" role="tablist" aria-label="知識目錄來源切換">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarScope === 'local'}
+            className={`sidebar-scope-tab ${sidebarScope === 'local' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarScope('local');
+              if (activeGroupFilter.startsWith('remote/')) {
+                onSelectGroupFilter('all');
+              }
+            }}
+          >
+            <span>Local</span>
+            <span className="sidebar-scope-cnt">
+              {groups.filter((g) => !g.id.startsWith('remote/')).length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarScope === 'remote'}
+            className={`sidebar-scope-tab ${sidebarScope === 'remote' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarScope('remote');
+              if (activeGroupFilter !== 'all' && !activeGroupFilter.startsWith('remote/')) {
+                onSelectGroupFilter('all');
+              }
+            }}
+          >
+            <span>遠端知識目錄</span>
+            <span className="sidebar-scope-cnt">
+              {groups.filter((g) => g.id.startsWith('remote/')).length}
+            </span>
+          </button>
+        </div>
+
         <div className="sidebar-search-box">
           <IconSearch size={14} className="search-ico" />
           <input
             type="text"
             className="sidebar-search-input"
-            placeholder="篩選對話、產出或 zdoc..."
+            placeholder={
+              sidebarScope === 'local'
+                ? '篩選本機對話、產出或 zdoc...'
+                : '篩選遠端主機對話、產出或 zdoc...'
+            }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -1046,14 +1548,24 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             className="sidebar-group-select"
             value={activeGroupFilter}
             onChange={(e) => onSelectGroupFilter(e.target.value)}
-            aria-label="依固定類群篩選"
+            aria-label="依類群篩選"
           >
-            <option value="all">全部類群 ({groups.length})</option>
-            {groups.map((grp) => (
-              <option key={grp.id} value={grp.id}>
-                {grp.name}
-              </option>
-            ))}
+            <option value="all">
+              {sidebarScope === 'local'
+                ? `全部 Local 類群 (${groups.filter((g) => !g.id.startsWith('remote/')).length})`
+                : `全部遠端主機 (${groups.filter((g) => g.id.startsWith('remote/')).length})`}
+            </option>
+            {groups
+              .filter((grp) =>
+                sidebarScope === 'local'
+                  ? !grp.id.startsWith('remote/')
+                  : grp.id.startsWith('remote/')
+              )
+              .map((grp) => (
+                <option key={grp.id} value={grp.id}>
+                  {grp.name}
+                </option>
+              ))}
           </select>
         </div>
       </div>
@@ -1168,7 +1680,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         <form className="sidebar-inline-form" onSubmit={handleCreateSubmit}>
           <div className="inline-form-title">
             {createMode === 'zdoc-group'
-              ? '新增 zdoc 類群（建立於 zdoc/）'
+              ? targetFolder && targetFolder.startsWith('remote/')
+                ? `新增遠端 zdoc 類群（${targetFolder}/）`
+                : '新增 zdoc 類群（建立於 zdoc/）'
               : createMode === 'subfolder'
                 ? '新增子資料夾'
                 : '新增 Markdown 文件（預設 .md）'}
@@ -1221,7 +1735,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </form>
       ) : null}
 
-      {/* Layer 3: Fixed Groups — conversations -> brain -> zdoc/* */}
+      {/* Layer 3: Split View — Local vs 遠端知識目錄 */}
       <div
         className="tree-scroll"
         onScroll={() => setHoverTip(null)}
@@ -1229,30 +1743,18 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       >
         {loading && roots.length === 0 ? (
           <div className="tree-empty">正在串聯 ~/.gemini/antigravity...</div>
-        ) : (
+        ) : sidebarScope === 'local' ? (
           <>
             {/* Fixed System Groups: conversations & brain */}
             {systemSections.map(({ group, roots: groupRoots }) =>
               renderGroupSection(group, groupRoots, 'system')
             )}
 
-            {/* zdoc Section Divider + Clean 2-Row Action Bar */}
+            {/* zdoc Section Divider + Clean Action Bar (Drive button moved to Topbar) */}
             {(activeGroupFilter === 'all' || activeGroupFilter.startsWith('zdoc/')) && (
               <div className="tree-zdoc-bar">
                 <div className="tree-zdoc-bar-top">
                   <span className="tree-zdoc-bar-title">zdoc 文件庫</span>
-                  <button
-                    type="button"
-                    className={`tree-zdoc-mini-btn gdrive ${totalPendingGDrive > 0 ? 'has-pending' : ''}`}
-                    onClick={onOpenGDriveSync}
-                    title="手動更新 zdoc 至 Google Drive"
-                  >
-                    <IconCloud size={12} />
-                    <span>Drive</span>
-                    {totalPendingGDrive > 0 && (
-                      <span className="tree-zdoc-mini-cnt">{totalPendingGDrive}</span>
-                    )}
-                  </button>
                 </div>
                 <div className="tree-zdoc-bar-grid">
                   <button
@@ -1294,27 +1796,30 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               )
             )}
 
-            {/* Remote Connected Knowledge Directories Section */}
-            {(activeGroupFilter === 'all' || activeGroupFilter.startsWith('remote/')) && (
-              <div className="tree-zdoc-bar">
-                <div className="tree-zdoc-bar-top">
-                  <span className="tree-zdoc-bar-title">遠端知識目錄</span>
-                  <button
-                    type="button"
-                    className="tree-zdoc-mini-btn"
-                    onClick={() => onOpenSettings('remote')}
-                    title="管理或新增 SSH 遠端電腦知識目錄"
-                  >
-                    <IconGlobe size={11} />
-                    <span>SSH 連線</span>
-                  </button>
-                </div>
-              </div>
+            {/* Extra Custom Mounted Folders (if any) */}
+            {customSections.map(({ group, roots: groupRoots }) =>
+              renderGroupSection(group, groupRoots, 'system')
             )}
+          </>
+        ) : (
+          <>
+            {/* Remote Connected Knowledge Directories Tab */}
+            <div className="tree-zdoc-bar" style={{ marginTop: 2 }}>
+              <div className="tree-zdoc-bar-top">
+                <span className="tree-zdoc-bar-title">SSH 遠端主機</span>
+                <button
+                  type="button"
+                  className="tree-zdoc-mini-btn"
+                  onClick={() => onOpenSettings('remote')}
+                  title="管理或新增 SSH 遠端電腦知識目錄"
+                >
+                  <IconGlobe size={11} />
+                  <span>SSH 連線</span>
+                </button>
+              </div>
+            </div>
 
-            {remoteSections.length === 0 &&
-            !search.trim() &&
-            (activeGroupFilter === 'all' || activeGroupFilter.startsWith('remote/')) ? (
+            {remoteSections.length === 0 && !search.trim() ? (
               <button
                 type="button"
                 className="tree-zdoc-empty-cta"
@@ -1327,11 +1832,6 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               remoteSections.map(({ group, roots: groupRoots }) =>
                 renderGroupSection(group, groupRoots, 'remote')
               )
-            )}
-
-            {/* Extra Custom Mounted Folders (if any) */}
-            {customSections.map(({ group, roots: groupRoots }) =>
-              renderGroupSection(group, groupRoots, 'system')
             )}
           </>
         )}

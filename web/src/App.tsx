@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOutline } from './components/BookOutline';
 import { CalendarView } from './components/CalendarView';
-import { CommandPalette, type PaletteAction } from './components/CommandPalette';
+import { CustomTabView } from './components/CustomTabView';
 import { FolderTree } from './components/FolderTree';
 import { GDriveSyncModal } from './components/GDriveSyncModal';
+import { GitLabView } from './components/GitLabView';
 import {
   IconAlert,
   IconBookOpen,
   IconBriefcase,
   IconCalendar,
   IconCloud,
+  IconGitLab,
   IconListTree,
+  IconPlus,
   IconRefresh,
-  IconSearch,
   IconSettings,
   IconSidebar,
   IconSparkle,
@@ -25,10 +27,14 @@ import { LiveTaskPanel } from './components/LiveTaskPanel';
 import { PikminView } from './components/PikminView';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { StaticViewer, type ChapterNavItem } from './components/StaticViewer';
+import { TabBuilderModal } from './components/TabBuilderModal';
+import { TokenQuotaPill } from './components/TokenQuotaPill';
 import type {
   BookChapter,
   BookOutlineResponse,
   BookSubChapter,
+  CustomTabDetail,
+  CustomTabManifest,
   GDriveSyncPlan,
   GoogleAccountStatus,
   HooksInstallStatus,
@@ -37,7 +43,31 @@ import type {
   StaticTreeResponse,
 } from './types/companion';
 
-type CenterTab = 'outline' | 'reader' | 'calendar' | 'pikmin' | 'jira';
+type CenterTab =
+  | 'outline'
+  | 'reader'
+  | 'calendar'
+  | 'gitlab'
+  | 'jira'
+  | 'pikmin'
+  | `custom:${string}`;
+
+function readSessionCache<T>(key: string): T | null {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCache(key: string, val: unknown): void {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function flattenFiles(nodes: StaticTreeNode[]): ChapterNavItem[] {
   const out: ChapterNavItem[] = [];
@@ -66,15 +96,24 @@ function findMatchingRoot(
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<CenterTab>('outline');
-  const [tree, setTree] = useState<StaticTreeResponse | null>(null);
-  const [outline, setOutline] = useState<BookOutlineResponse | null>(null);
+  const [tree, setTree] = useState<StaticTreeResponse | null>(() =>
+    readSessionCache<StaticTreeResponse>('nina_tree_cache')
+  );
+  const [outline, setOutline] = useState<BookOutlineResponse | null>(() =>
+    readSessionCache<BookOutlineResponse>('nina_outline_cache')
+  );
   const [hooksStatus, setHooksStatus] = useState<HooksInstallStatus | null>(null);
   const [gdrivePlan, setGdrivePlan] = useState<GDriveSyncPlan | null>(null);
   const [googleAccount, setGoogleAccount] = useState<GoogleAccountStatus | null>(null);
   const [checkingGoogle, setCheckingGoogle] = useState(false);
   const [googleAlertDismissed, setGoogleAlertDismissed] = useState(false);
   const [googlePopoverOpen, setGooglePopoverOpen] = useState(false);
-  const [loadingStatic, setLoadingStatic] = useState(true);
+  const [loadingStatic, setLoadingStatic] = useState<boolean>(() => !readSessionCache('nina_tree_cache'));
+
+  // Dynamic sandbox custom tabs ("＋" Gemini Builder)
+  const [customTabs, setCustomTabs] = useState<CustomTabManifest[]>([]);
+  const [tabBuilderOpen, setTabBuilderOpen] = useState(false);
+  const [editingCustomTab, setEditingCustomTab] = useState<CustomTabDetail | null>(null);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
@@ -89,7 +128,13 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('antigravity');
   const [gdriveOpen, setGdriveOpen] = useState(false);
-  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [focusJiraKey, setFocusJiraKey] = useState<string | null>(null);
+
+  const handleOpenJiraIssue = useCallback((issueKey?: string | null) => {
+    const clean = issueKey?.trim().toUpperCase() || null;
+    setFocusJiraKey(clean);
+    setActiveTab('jira');
+  }, []);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
@@ -100,32 +145,61 @@ export const App: React.FC = () => {
     }, 3600);
   }, []);
 
-  const fetchStaticData = useCallback(async () => {
-    setLoadingStatic(true);
+  const loadCustomTabs = useCallback(async () => {
     try {
-      const [treeRes, outlineRes, hooksRes, gdRes, acctRes] = await Promise.all([
+      const res = await fetch('/api/custom-tabs');
+      if (res.ok) {
+        setCustomTabs(await res.json());
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Split fast UI data (tree + outline + custom tabs) from slower background probes (account-status, gdrive plan, hooks)
+  const fetchStaticData = useCallback(async () => {
+    setLoadingStatic((prev) => prev && !readSessionCache('nina_tree_cache'));
+    try {
+      const [treeRes, outlineRes] = await Promise.all([
         fetch('/api/static/tree'),
         fetch('/api/static/outline'),
-        fetch('/api/hooks/status'),
-        fetch('/api/gdrive/plan'),
-        fetch('/api/antigravity/account-status'),
       ]);
-      if (treeRes.ok) setTree(await treeRes.json());
-      if (outlineRes.ok) setOutline(await outlineRes.json());
-      if (hooksRes.ok) setHooksStatus(await hooksRes.json());
-      if (gdRes.ok) setGdrivePlan(await gdRes.json());
-      if (acctRes.ok) setGoogleAccount(await acctRes.json());
+      if (treeRes.ok) {
+        const t = await treeRes.json();
+        setTree(t);
+        writeSessionCache('nina_tree_cache', t);
+      }
+      if (outlineRes.ok) {
+        const o = await outlineRes.json();
+        setOutline(o);
+        writeSessionCache('nina_outline_cache', o);
+      }
     } catch (err) {
-      console.error('Failed to load workspace data:', err);
+      console.error('Failed to load workspace tree/outline:', err);
     } finally {
       setLoadingStatic(false);
     }
-  }, []);
+
+    // Background non-blocking status probes (never delay initial UI render!)
+    void fetch('/api/hooks/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => v && setHooksStatus(v))
+      .catch(() => {});
+    void fetch('/api/gdrive/plan')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => v && setGdrivePlan(v))
+      .catch(() => {});
+    void fetch('/api/antigravity/account-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => v && setGoogleAccount(v))
+      .catch(() => {});
+    void loadCustomTabs();
+  }, [loadCustomTabs]);
 
   const handleRecheckGoogleAccount = useCallback(async () => {
     setCheckingGoogle(true);
     try {
-      const res = await fetch('/api/antigravity/account-status');
+      const res = await fetch('/api/antigravity/account-status?force=1');
       if (res.ok) {
         const status: GoogleAccountStatus = await res.json();
         setGoogleAccount(status);
@@ -144,9 +218,17 @@ export const App: React.FC = () => {
   }, [notify]);
 
   useEffect(() => {
-    if (liveSnapshot?.googleAccount) {
-      setGoogleAccount(liveSnapshot.googleAccount);
-    }
+    const nextAcct = liveSnapshot?.googleAccount;
+    if (!nextAcct) return;
+    setGoogleAccount((prev) => {
+      if (
+        prev &&
+        (prev.checkedSource === 'antigravity-agy' || prev.checkedSource === 'host-bridge')
+      ) {
+        return prev;
+      }
+      return nextAcct;
+    });
   }, [liveSnapshot]);
 
   useEffect(() => {
@@ -159,18 +241,6 @@ export const App: React.FC = () => {
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, [googlePopoverOpen]);
-
-  // Global Cmd+K / Ctrl+K shortcut for Command Palette
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCmdkOpen((v) => !v);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const handleOpenSettings = useCallback((tab: SettingsTab = 'antigravity') => {
     setSettingsTab(tab);
@@ -265,90 +335,13 @@ export const App: React.FC = () => {
     [selectedFilePath, selectedChapterId, fetchStaticData]
   );
 
-  const paletteActions = useMemo<PaletteAction[]>(
-    () => [
-      {
-        id: 'go-outline',
-        label: '前往書本目錄',
-        description: '檢視所有靜態主資料夾章節與子章節摘要',
-        icon: 'outline',
-        onRun: () => setActiveTab('outline'),
-      },
-      {
-        id: 'open-calendar',
-        label: '開啟月曆紀錄',
-        description: '每日基本資訊、固定任務與工作清單',
-        icon: 'folder',
-        onRun: () => setActiveTab('calendar'),
-      },
-      {
-        id: 'open-pikmin',
-        label: '開啟皮克敏最新資訊',
-        description: '當月活動、活動香菇與 5 Layer 飾品排行',
-        icon: 'live',
-        onRun: () => setActiveTab('pikmin'),
-      },
-      {
-        id: 'open-jira',
-        label: '開啟 Jira 工作台',
-        description: '拉取指派的 Jira 卡片、整理並上傳留言或更新描述',
-        icon: 'sync',
-        onRun: () => setActiveTab('jira'),
-      },
-      {
-        id: 'toggle-live',
-        label: liveOpen ? '收合 Antigravity 即時動態抽屜' : '開啟 Antigravity 即時動態抽屜',
-        description: '檢視動態任務流程、內嵌事件歷程與最新產出文件',
-        icon: 'live',
-        onRun: () => setLiveOpen((v) => !v),
-      },
-      {
-        id: 'gdrive-sync',
-        label: '手動更新 zdoc 至 Google Drive',
-        description: `檢查 zdoc 變更檔並生成 Antigravity 官方 Google Drive 外掛同步指令（待同步 ${gdrivePlan?.pendingCount ?? 0} 檔）`,
-        icon: 'sync',
-        onRun: () => setGdriveOpen(true),
-      },
-      {
-        id: 'open-remote',
-        label: '管理 SSH 遠端目錄連線',
-        description: '透過 SSH 連接多台遠端電腦的知識目錄（支援 ~/.ssh/config 與金鑰）',
-        icon: 'sync',
-        onRun: () => handleOpenSettings('remote'),
-      },
-      {
-        id: 'open-settings',
-        label: '開啟 Antigravity 與 zdoc 設定',
-        description: '更換 ANTIGRAVITY_HOME、zdoc 路徑或啟用 Lifecycle Hooks',
-        icon: 'settings',
-        onRun: () => handleOpenSettings('antigravity'),
-      },
-      {
-        id: 'open-groups',
-        label: '管理固定類群與新增 zdoc 類群',
-        description: '檢視 conversations / brain 並新增 zdoc/A、zdoc/B 等主題類群',
-        icon: 'folder',
-        onRun: () => handleOpenSettings('groups'),
-      },
-    ],
-    [liveOpen, gdrivePlan?.pendingCount, handleOpenSettings]
-  );
-
   const runningCount =
     liveSnapshot?.runningCount ??
     (liveSnapshot?.tasks ?? []).filter((t) => t.status === 'running').length;
   const liveStatus =
     runningCount > 0 ? 'running' : (liveSnapshot?.currentTask?.status ?? 'idle');
   const liveLabel =
-    runningCount > 1
-      ? `${runningCount} 個任務執行中`
-      : runningCount === 1
-        ? 'Antigravity 執行中'
-        : liveStatus === 'done'
-          ? 'Antigravity 已完成'
-          : liveStatus === 'error'
-            ? 'Antigravity 異常'
-            : 'Antigravity 動態';
+    runningCount > 0 ? `Antigravity 即時動態 (${runningCount})` : 'Antigravity 即時動態';
 
   const googleConnected = googleAccount?.connected ?? false;
   const googleEmail = googleAccount?.accountEmail ?? null;
@@ -418,11 +411,11 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`nav-tab ${activeTab === 'pikmin' ? 'active' : ''}`}
-              onClick={() => setActiveTab('pikmin')}
+              className={`nav-tab ${activeTab === 'gitlab' ? 'active' : ''}`}
+              onClick={() => setActiveTab('gitlab')}
             >
-              <IconSprout size={14} />
-              皮克敏資訊
+              <IconGitLab size={14} />
+              GitLab
             </button>
             <button
               type="button"
@@ -432,22 +425,47 @@ export const App: React.FC = () => {
               <IconBriefcase size={14} />
               Jira
             </button>
+            <button
+              type="button"
+              className={`nav-tab ${activeTab === 'pikmin' ? 'active' : ''}`}
+              onClick={() => setActiveTab('pikmin')}
+            >
+              <IconSprout size={14} />
+              皮克敏資訊
+            </button>
+            {customTabs.map((ct) => {
+              const tabKey: CenterTab = `custom:${ct.id}`;
+              return (
+                <button
+                  key={ct.id}
+                  type="button"
+                  className={`nav-tab ${activeTab === tabKey ? 'active' : ''}`}
+                  onClick={() => setActiveTab(tabKey)}
+                  title={ct.description || ct.title}
+                >
+                  <IconSparkle size={13} />
+                  {ct.title}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="nav-tab is-add-tab"
+              onClick={() => {
+                setEditingCustomTab(null);
+                setTabBuilderOpen(true);
+              }}
+              title="與 Gemini 對話建立新分頁（0 秒即時渲染）"
+              aria-label="新增自訂分頁"
+            >
+              <IconPlus size={14} />
+            </button>
           </nav>
         </div>
 
         <div className="topbar-right">
-          <button
-            type="button"
-            className="cmdk-trigger"
-            onClick={() => setCmdkOpen(true)}
-            title="全域搜尋與快速指令 (Cmd/Ctrl + K)"
-          >
-            <span className="cmdk-trigger-left">
-              <IconSearch size={13} />
-              <span className="cmdk-label">搜尋或指令...</span>
-            </span>
-            <span className="kbd-hint">⌘K</span>
-          </button>
+          {/* Always-visible Gemini Token Surplus Pill */}
+          <TokenQuotaPill onNotify={notify} />
 
           {/* Always-visible Google Account Connection & Identity Pill */}
           <div
@@ -487,12 +505,12 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="google-popover-body">
-                  <div className="google-popover-row">
-                    <span className="google-popover-k">登入帳號</span>
-                    <span className="google-popover-v mono">
-                      {googleEmail || (googleConnected ? '已連線（未揭露 Email）' : '未登入')}
-                    </span>
-                  </div>
+                  {googleEmail && (
+                    <div className="google-popover-row">
+                      <span className="google-popover-k">登入帳號</span>
+                      <span className="google-popover-v mono">{googleEmail}</span>
+                    </div>
+                  )}
                   <div className="google-popover-row">
                     <span className="google-popover-k">連線狀態</span>
                     <span className={`google-popover-v ${googleConnected ? 'ok' : 'err'}`}>
@@ -505,9 +523,11 @@ export const App: React.FC = () => {
                       <span className="google-popover-v mono">{googleAccount.checkedSource}</span>
                     </div>
                   )}
-                  <p className="google-popover-note">
-                    {googleAccount?.message || '請確認 Antigravity 已啟動並完成 Google 帳號登入。'}
-                  </p>
+                  {!googleConnected && (
+                    <p className="google-popover-note">
+                      {googleAccount?.message || '請確認 Antigravity 已啟動並完成 Google 帳號登入。'}
+                    </p>
+                  )}
                 </div>
 
                 <div className="google-popover-foot">
@@ -537,25 +557,25 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className={`gdrive-topbar-btn ${(gdrivePlan?.pendingCount ?? 0) > 0 ? 'has-pending' : ''}`}
-            onClick={() => setGdriveOpen(true)}
-            title="手動更新 zdoc 至 Google Drive（官方外掛）"
-          >
-            <IconCloud size={14} />
-            <span>Drive</span>
-            {(gdrivePlan?.pendingCount ?? 0) > 0 && (
-              <span className="gdrive-topbar-cnt">{gdrivePlan?.pendingCount}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
             className={`live-pill ${liveStatus} ${liveOpen ? 'open' : ''}`}
             onClick={() => setLiveOpen((v) => !v)}
             title="開啟／收合 Antigravity 即時動態抽屜（支援多任務並行監控）"
           >
             <span className={`status-dot ${liveStatus}`} />
             <span>{liveLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`topbar-drive-btn ${(gdrivePlan?.pendingCount ?? 0) > 0 ? 'has-pending' : ''}`}
+            onClick={() => setGdriveOpen(true)}
+            title="Google Drive 同步與跨電腦一鍵還原（zdoc ＋ 工作區資料）"
+          >
+            <IconCloud size={14} />
+            <span>Drive</span>
+            {(gdrivePlan?.pendingCount ?? 0) > 0 && (
+              <span className="topbar-drive-badge">{gdrivePlan?.pendingCount}</span>
+            )}
           </button>
 
           <button
@@ -649,11 +669,30 @@ export const App: React.FC = () => {
               onOpenSettings={handleOpenSettings}
             />
           ) : activeTab === 'calendar' ? (
-            <CalendarView onNotify={notify} />
+            <CalendarView onNotify={notify} onOpenJiraIssue={handleOpenJiraIssue} />
+          ) : activeTab === 'gitlab' ? (
+            <GitLabView onNotify={notify} />
           ) : activeTab === 'pikmin' ? (
             <PikminView onNotify={notify} />
           ) : activeTab === 'jira' ? (
-            <JiraView onNotify={notify} onExportedToZdoc={fetchStaticData} />
+            <JiraView
+              onNotify={notify}
+              focusIssueKey={focusJiraKey}
+              onConsumedFocusKey={() => setFocusJiraKey(null)}
+            />
+          ) : activeTab.startsWith('custom:') ? (
+            <CustomTabView
+              tabId={activeTab.slice('custom:'.length)}
+              onEditWithGemini={(tab) => {
+                setEditingCustomTab(tab);
+                setTabBuilderOpen(true);
+              }}
+              onDeleted={(deletedId) => {
+                setCustomTabs((prev) => prev.filter((t) => t.id !== deletedId));
+                setActiveTab('outline');
+              }}
+              onNotify={notify}
+            />
           ) : (
             <StaticViewer
               filePath={selectedFilePath}
@@ -701,12 +740,25 @@ export const App: React.FC = () => {
         onNotify={notify}
       />
 
-      <CommandPalette
-        open={cmdkOpen}
-        actions={paletteActions}
-        onClose={() => setCmdkOpen(false)}
-        onSelectFile={handleOpenFile}
-      />
+      {tabBuilderOpen && (
+        <TabBuilderModal
+          editingTab={editingCustomTab}
+          onClose={() => {
+            setTabBuilderOpen(false);
+            setEditingCustomTab(null);
+          }}
+          onCreated={(tab) => {
+            setCustomTabs((prev) => {
+              const exists = prev.some((t) => t.id === tab.manifest.id);
+              return exists
+                ? prev.map((t) => (t.id === tab.manifest.id ? tab.manifest : t))
+                : [...prev, tab.manifest];
+            });
+            setActiveTab(`custom:${tab.manifest.id}`);
+          }}
+          onNotify={notify}
+        />
+      )}
 
       {toast && (
         <div className={`app-toast ${toast.isError ? 'error' : ''}`} role="status">

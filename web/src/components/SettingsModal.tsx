@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type {
   GoogleAccountStatus,
   HooksInstallStatus,
+  RemoteAgentScriptResponse,
   SettingsResponse,
   StaticDirConfig,
   StaticTreeNode,
@@ -87,6 +88,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newDirLabel, setNewDirLabel] = useState('');
   const [newDirPath, setNewDirPath] = useState('');
   const [newZdocGroupName, setNewZdocGroupName] = useState('');
+  const [remoteHubUrl, setRemoteHubUrl] = useState('http://127.0.0.1:4173');
+  const [remoteScript, setRemoteScript] = useState<RemoteAgentScriptResponse | null>(null);
+  const [copiedRemoteCmd, setCopiedRemoteCmd] = useState(false);
+
+  const loadRemoteScript = async (hubUrl: string) => {
+    try {
+      const res = await fetch(`/api/live/remote-script?hubUrl=${encodeURIComponent(hubUrl)}`);
+      if (res.ok) {
+        setRemoteScript(await res.json());
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    void loadRemoteScript(remoteHubUrl);
+  }, [open, remoteHubUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -234,7 +254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <>
       <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-        <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
           <header className="modal-head">
             <div>
               <h2 className="modal-title">Antigravity 與工作區設定</h2>
@@ -527,6 +547,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         </div>
                       </div>
+                    </div>
+
+                    <div className="set-card">
+                      <div className="set-card-title">遠端 Server 即時動態節點（HeartBeat）</div>
+                      <p className="set-help">
+                        在其他有安裝 Antigravity 的遠端 Server 貼上單行安裝指令（免裝 nina-sui / Docker），即可透過標準公司內網或 <code>ssh -R 4173:127.0.0.1:4173</code> 將各台遠端機器的即時任務狀態推送回本機動態面板（TTL 自動管理離線節點）。
+                      </p>
+                      <div className="set-field" style={{ marginBottom: 8 }}>
+                        <label className="set-label">
+                          Hub 接收位址（SSH 反向通道填 <code>http://127.0.0.1:4173</code>，內網直連填主機位址）
+                        </label>
+                        <div className="set-path-picker-row">
+                          <input
+                            type="url"
+                            className="ui-input sm mono"
+                            value={remoteHubUrl}
+                            onChange={(e) => setRemoteHubUrl(e.target.value)}
+                            placeholder="http://127.0.0.1:4173"
+                          />
+                          <button
+                            type="button"
+                            className="btn-primary btn-sm"
+                            onClick={() => {
+                              if (!remoteScript) return;
+                              navigator.clipboard
+                                ?.writeText(remoteScript.installCommand)
+                                .catch(() => {});
+                              setCopiedRemoteCmd(true);
+                              window.setTimeout(() => setCopiedRemoteCmd(false), 1800);
+                            }}
+                            disabled={!remoteScript}
+                          >
+                            {copiedRemoteCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                            {copiedRemoteCmd ? '已複製遠端安裝指令' : '複製遠端安裝指令'}
+                          </button>
+                        </div>
+                      </div>
+                      {remoteScript && (
+                        <div className="set-hint-box" style={{ justifyContent: 'space-between' }}>
+                          <span className="mono" style={{ fontSize: 11.5 }}>
+                            安全權杖 X-Nina-Live-Token：{remoteScript.maskedToken}
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                            TTL：≤30s 線上 · 31~90s 延遲 · &gt;90s 離線
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

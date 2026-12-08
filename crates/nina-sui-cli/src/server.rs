@@ -23,27 +23,43 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::sync::broadcast;
 
-use crate::antigravity::{discover_antigravity_home, LiveCaptureManager};
+use crate::antigravity::{discover_antigravity_home, GoogleAccountStatus, LiveCaptureManager};
 use crate::calendar::{
     delete_day_record, get_gemini_config_public, get_month_records, run_gemini_grill,
-    update_gemini_config, update_routine_templates, upsert_day_record, GrillWorkTaskRequest,
-    UpdateGeminiConfigRequest, UpdateRoutinesRequest, UpsertDayRecordRequest,
+    sync_jira_issues_to_day, update_gemini_config, update_routine_templates, upsert_day_record,
+    GrillWorkTaskRequest, UpdateGeminiConfigRequest, UpdateRoutinesRequest, UpsertDayRecordRequest,
 };
 use crate::fs_browser::{browse_directory_with_options, create_directory_at};
+use crate::gcal::{
+    apply_remote_calendar_sync, build_pending_calendar_sync, create_gcal_event,
+    delete_gcal_category, delete_gcal_event, get_gcal_month, upsert_gcal_category,
+    ApplyRemoteGCalSyncRequest, CreateGCalEventRequest, UpsertGCalCategoryRequest,
+};
 use crate::gdrive_sync::{build_sync_plan, mark_synced, update_sync_config};
 use crate::hooks_installer::{
     antigravity_hooks_status, install_antigravity_hooks, uninstall_antigravity_hooks,
 };
 use crate::jira::{
-    add_jira_comment, get_jira_config_public, get_jira_issue, load_jira_drafts, save_jira_draft,
-    search_jira_issues, test_jira_connection, update_jira_config, update_jira_description,
-    JiraAddCommentRequest, JiraUpdateDescriptionRequest, SaveJiraDraftRequest,
-    UpdateJiraConfigRequest,
+    add_jira_comment, create_jira_issue, create_jira_issues_batch, delete_jira_comment,
+    execute_jira_plan, get_jira_config_public, get_jira_issue, load_jira_drafts,
+    run_jira_gemini_discuss, save_jira_draft, sync_jira_to_calendar_day,
+    test_jira_connection, update_jira_comment, update_jira_config, update_jira_description,
+    update_jira_issue_subtasks, BatchCreateJiraIssuesRequest, CreateJiraIssueRequest,
+    ExecuteJiraPlanRequest, JiraAddCommentRequest, JiraGeminiDiscussRequest, JiraIssueSummary,
+    JiraUpdateCommentRequest, JiraUpdateDescriptionRequest, JiraUpdateSubtasksRequest,
+    SaveJiraDraftRequest, UpdateJiraConfigRequest,
+};
+use crate::mcp::{
+    ask_antigravity_gemini, fetch_agy_live_status, install_mcp_config, mcp_install_status,
+    run_one_click_mcp_sync,
 };
 use crate::pikmin::{load_pikmin_data, reset_pikmin_data, save_pikmin_data, PikminHubData};
 use crate::remote_sources::{RemoteSourceInput, RemoteSourceManager};
 use crate::settings::WorkspaceSettings;
 use crate::static_store::{StaticStore, StaticStoreError};
+use crate::token_quota::{
+    apply_live_agy_quota, compute_gemini_token_quota, save_quota_config, TokenQuotaConfig,
+};
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist"]
@@ -187,10 +203,21 @@ struct JiraSearchQuery {
     jql: Option<String>,
     #[serde(default = "default_jira_limit")]
     max_results: usize,
+    #[serde(default)]
+    force: Option<String>,
 }
 
 fn default_jira_limit() -> usize {
     50
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CalendarSyncJiraRequest {
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    issues: Option<Vec<JiraIssueSummary>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +226,56 @@ struct JiraExportZdocRequest {
     content: String,
     #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct McpSyncCalendarRequest {
+    #[serde(default)]
+    month: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct McpSyncGDriveRequest {
+    #[serde(default)]
+    groups: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchDeleteRequest {
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ForceRefreshQuery {
+    #[serde(default)]
+    force: Option<String>,
+}
+
+impl ForceRefreshQuery {
+    fn is_force(&self) -> bool {
+        matches!(
+            self.force.as_deref().map(str::trim),
+            Some("1" | "true" | "TRUE" | "yes")
+        )
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AntigravityChatRequest {
+    prompt: String,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    enable_mcp: bool,
 }
 
 /// 建立 Axum Router（供伺服器與整合測試共用）
@@ -241,6 +318,7 @@ pub fn build_router(
                 .delete(handle_static_delete),
         )
         .route("/api/static/entry", delete(handle_static_delete))
+        .route("/api/static/batch-delete", post(handle_static_batch_delete))
         .route("/api/static/rename", patch(handle_static_rename))
         .route("/api/static/folder", post(handle_static_create_folder))
         .route("/api/static/folder-group", patch(handle_static_folder_group))
@@ -271,6 +349,16 @@ pub fn build_router(
         .route("/api/calendar", get(handle_calendar_month))
         .route("/api/calendar/routines", put(handle_calendar_routines_put))
         .route("/api/calendar/grill", post(handle_calendar_grill))
+        .route("/api/calendar/sync-jira", post(handle_calendar_sync_jira))
+        .route("/api/calendar/report", get(handle_calendar_report))
+        .route(
+            "/api/calendar/slides-config",
+            get(handle_calendar_slides_config_get).put(handle_calendar_slides_config_put),
+        )
+        .route(
+            "/api/calendar/report/slides",
+            post(handle_calendar_report_slides),
+        )
         .route(
             "/api/calendar/gemini-config",
             get(handle_calendar_gemini_config_get).put(handle_calendar_gemini_config_put),
@@ -278,6 +366,68 @@ pub fn build_router(
         .route(
             "/api/calendar/:date",
             put(handle_calendar_upsert).delete(handle_calendar_delete),
+        )
+        // 公司自架 GitLab Dashboard 全功能 API
+        .route(
+            "/api/gitlab/config",
+            get(handle_gitlab_config_get).put(handle_gitlab_config_put),
+        )
+        .route("/api/gitlab/test", post(handle_gitlab_test))
+        .route("/api/gitlab/dashboard", get(handle_gitlab_dashboard))
+        .route("/api/gitlab/todos", get(handle_gitlab_todos))
+        .route("/api/gitlab/todos/:id/done", post(handle_gitlab_todo_done))
+        .route("/api/gitlab/events", get(handle_gitlab_events))
+        .route("/api/gitlab/groups", get(handle_gitlab_groups))
+        .route("/api/gitlab/snippets", get(handle_gitlab_snippets))
+        .route("/api/gitlab/projects", get(handle_gitlab_projects))
+        .route("/api/gitlab/projects/:id/tree", get(handle_gitlab_tree))
+        .route("/api/gitlab/projects/:id/blob", get(handle_gitlab_blob))
+        .route(
+            "/api/gitlab/projects/:id/branches",
+            get(handle_gitlab_branches),
+        )
+        .route(
+            "/api/gitlab/projects/:id/commits",
+            get(handle_gitlab_commits),
+        )
+        .route(
+            "/api/gitlab/projects/:id/pipelines",
+            get(handle_gitlab_pipelines),
+        )
+        .route(
+            "/api/gitlab/projects/:id/pipelines/:pid/jobs",
+            get(handle_gitlab_pipeline_jobs),
+        )
+        .route(
+            "/api/gitlab/merge-requests",
+            get(handle_gitlab_merge_requests),
+        )
+        .route(
+            "/api/gitlab/projects/:id/merge-requests/:iid",
+            get(handle_gitlab_mr_detail),
+        )
+        .route(
+            "/api/gitlab/projects/:id/merge-requests/:iid/notes",
+            post(handle_gitlab_mr_note_add),
+        )
+        .route("/api/gitlab/issues", get(handle_gitlab_issues))
+        // 動態沙盒自訂分頁（「＋」按鈕 Gemini 4 階段建立與 0 秒即時渲染）
+        .route("/api/custom-tabs", get(handle_custom_tabs_list))
+        .route(
+            "/api/custom-tabs/gemini-discuss",
+            post(handle_custom_tabs_gemini_discuss),
+        )
+        .route(
+            "/api/custom-tabs/plan/execute",
+            post(handle_custom_tabs_plan_execute),
+        )
+        .route(
+            "/api/custom-tabs/:id",
+            get(handle_custom_tabs_get).delete(handle_custom_tabs_delete),
+        )
+        .route(
+            "/api/custom-tabs/:id/data",
+            get(handle_custom_tabs_data_get).put(handle_custom_tabs_data_put),
         )
         // 皮克敏最新資訊 API（當月活動、活動香菇、5 Layer 飾品工作力排行）
         .route(
@@ -291,11 +441,26 @@ pub fn build_router(
             get(handle_jira_config_get).put(handle_jira_config_put),
         )
         .route("/api/jira/test", post(handle_jira_test))
-        .route("/api/jira/issues", get(handle_jira_issues))
+        .route("/api/jira/meta", get(handle_jira_meta))
+        .route("/api/jira/gemini-discuss", post(handle_jira_gemini_discuss))
+        .route("/api/jira/plan/execute", post(handle_jira_plan_execute))
+        .route(
+            "/api/jira/issues",
+            get(handle_jira_issues).post(handle_jira_issue_create),
+        )
+        .route("/api/jira/issues/batch", post(handle_jira_issues_batch_create))
         .route("/api/jira/issues/:key", get(handle_jira_issue_get))
+        .route(
+            "/api/jira/issues/:key/subtasks",
+            put(handle_jira_issue_subtasks),
+        )
         .route(
             "/api/jira/issues/:key/comment",
             post(handle_jira_issue_comment),
+        )
+        .route(
+            "/api/jira/issues/:key/comment/:comment_id",
+            put(handle_jira_issue_comment_update).delete(handle_jira_issue_comment_delete),
         )
         .route(
             "/api/jira/issues/:key/description",
@@ -307,10 +472,38 @@ pub fn build_router(
         )
         .route("/api/jira/drafts", get(handle_jira_drafts_list))
         .route("/api/jira/drafts/:key", put(handle_jira_draft_save))
-        // Google Drive 手動同步精靈 API（搭配 Antigravity 官方外掛）
+        // Google Calendar 統一連動 API（以 Antigravity Gemini + MCP + 官方外掛為中心）
+        .route("/api/gcal", get(handle_gcal_month))
+        .route("/api/gcal/pending", get(handle_gcal_pending))
+        .route("/api/gcal/apply-sync", post(handle_gcal_apply_sync))
+        .route("/api/gcal/categories", post(handle_gcal_category_upsert))
+        .route("/api/gcal/categories/:id", delete(handle_gcal_category_delete))
+        .route("/api/gcal/events", post(handle_gcal_event_create))
+        .route("/api/gcal/events/:id", delete(handle_gcal_event_delete))
+        // Google Drive 手動同步 API（以 Antigravity Gemini + MCP + 官方外掛為中心，絕不自動）
         .route("/api/gdrive/plan", get(handle_gdrive_plan))
         .route("/api/gdrive/config", put(handle_gdrive_config))
         .route("/api/gdrive/mark-synced", post(handle_gdrive_mark_synced))
+        // nina-sui 本機 MCP Server 狀態、一鍵註冊與一鍵驅動同步 API
+        .route("/api/mcp/status", get(handle_mcp_status))
+        .route("/api/mcp/install", post(handle_mcp_install))
+        .route("/api/mcp/sync/calendar", post(handle_mcp_sync_calendar))
+        .route("/api/mcp/sync/gdrive", post(handle_mcp_sync_gdrive))
+        .route(
+            "/api/mcp/sync/gdrive-restore",
+            post(handle_mcp_sync_gdrive_restore),
+        )
+        .route("/api/mcp/sync/all", post(handle_mcp_sync_all))
+        // 跨端 nina-sui-wiki 知識庫同步與遠端回寫 Inbox API
+        .route("/api/wiki/templates", get(handle_wiki_templates))
+        .route("/api/wiki/sync", post(handle_wiki_sync))
+        .route("/api/wiki/pull-inbox", post(handle_wiki_pull_inbox))
+        // Gemini Token 盈餘與倒數統計 API
+        .route("/api/gemini/token-quota", get(handle_gemini_token_quota_get))
+        .route(
+            "/api/gemini/token-quota/config",
+            put(handle_gemini_token_quota_config_put),
+        )
         // 設定與檔案系統視窗瀏覽 API
         .route(
             "/api/settings",
@@ -321,15 +514,23 @@ pub fn build_router(
         .route("/api/hooks/status", get(handle_hooks_status))
         .route("/api/hooks/install", post(handle_hooks_install))
         .route("/api/hooks/uninstall", post(handle_hooks_uninstall))
-        // Antigravity Google 帳號與即時動態捕捉 API
+        // Antigravity Google 帳號、即時配額狀態、直接對話與即時動態捕捉 API
         .route(
             "/api/antigravity/account-status",
             get(handle_google_account_status),
         )
+        .route(
+            "/api/antigravity/live-status",
+            get(handle_antigravity_live_status),
+        )
+        .route("/api/antigravity/chat", post(handle_antigravity_chat))
         .route("/api/live/state", get(handle_live_state))
         .route("/api/live/stream", get(handle_live_stream))
         .route("/api/live/hook", post(handle_live_hook))
         .route("/api/live/demo", post(handle_live_demo))
+        .route("/api/live/heartbeat", post(handle_live_heartbeat))
+        .route("/api/live/nodes", get(handle_live_nodes))
+        .route("/api/live/remote-script", get(handle_live_remote_script))
         .fallback(static_handler)
         .with_state(Arc::clone(&state));
 
@@ -381,6 +582,9 @@ async fn handle_static_tree(
     Query(query): Query<TreeQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
+    if query.refresh {
+        state.static_store.invalidate_cache();
+    }
     let mut tree = state.static_store.build_tree();
     let remote = state.remote_sources.fetch_tree_bundle(query.refresh).await;
     tree.groups.extend(remote.groups);
@@ -434,11 +638,22 @@ async fn handle_static_file_get(
     }
 }
 
+fn remote_op_error_response((code, msg): (u16, String)) -> Response {
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
 /// PUT /api/static/file
 async fn handle_static_file_put(
     State(state): State<Arc<AppState>>,
     Json(req): Json<FileWriteRequest>,
 ) -> Response {
+    if req.path.trim_start_matches('/').starts_with("remote/") {
+        return match state.remote_sources.write_file(&req.path, &req.content).await {
+            Ok(resp) => Json(resp).into_response(),
+            Err(err) => remote_op_error_response(err),
+        };
+    }
     match state.static_store.write_file(&req.path, &req.content) {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => static_error_response(err),
@@ -450,8 +665,17 @@ async fn handle_static_file_post(
     State(state): State<Arc<AppState>>,
     Json(req): Json<FileWriteRequest>,
 ) -> Response {
+    if req.path.trim_start_matches('/').starts_with("remote/") {
+        return match state.remote_sources.create_file(&req.path, &req.content).await {
+            Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+            Err(err) => remote_op_error_response(err),
+        };
+    }
     match state.static_store.create_file(&req.path, &req.content) {
-        Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+        Ok(resp) => {
+            state.static_store.invalidate_cache();
+            (StatusCode::CREATED, Json(resp)).into_response()
+        }
         Err(err) => static_error_response(err),
     }
 }
@@ -461,10 +685,58 @@ async fn handle_static_delete(
     Query(query): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
+    if query.path.trim_start_matches('/').starts_with("remote/") {
+        return match state.remote_sources.delete_entry(&query.path).await {
+            Ok(resp) => Json(resp).into_response(),
+            Err(err) => remote_op_error_response(err),
+        };
+    }
     match state.static_store.delete_entry(&query.path) {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => {
+            state.static_store.invalidate_cache();
+            Json(resp).into_response()
+        }
         Err(err) => static_error_response(err),
     }
+}
+
+/// POST /api/static/batch-delete（支援本地與 SSH 遠端 brain / conversations 子項目批量刪除）
+async fn handle_static_batch_delete(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BatchDeleteRequest>,
+) -> impl IntoResponse {
+    let mut local_paths = Vec::new();
+    let mut remote_paths = Vec::new();
+    for p in req.paths {
+        if p.trim_start_matches('/').starts_with("remote/") {
+            remote_paths.push(p);
+        } else {
+            local_paths.push(p);
+        }
+    }
+
+    let mut combined = if local_paths.is_empty() {
+        crate::static_store::StaticBatchDeleteResponse {
+            ok: true,
+            deleted: Vec::new(),
+            failed: Vec::new(),
+            deleted_count: 0,
+            failed_count: 0,
+        }
+    } else {
+        state.static_store.batch_delete_entries(&local_paths)
+    };
+
+    if !remote_paths.is_empty() {
+        let remote_res = state.remote_sources.batch_delete_entries(&remote_paths).await;
+        combined.deleted.extend(remote_res.deleted);
+        combined.failed.extend(remote_res.failed);
+        combined.deleted_count = combined.deleted.len();
+        combined.failed_count = combined.failed.len();
+        combined.ok = combined.failed_count == 0;
+    }
+
+    Json(combined)
 }
 
 /// PATCH /api/static/rename
@@ -472,8 +744,21 @@ async fn handle_static_rename(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RenameEntryRequest>,
 ) -> Response {
+    if req.path.trim_start_matches('/').starts_with("remote/") {
+        return match state
+            .remote_sources
+            .rename_entry(&req.path, &req.new_name)
+            .await
+        {
+            Ok(resp) => Json(resp).into_response(),
+            Err(err) => remote_op_error_response(err),
+        };
+    }
     match state.static_store.rename_entry(&req.path, &req.new_name) {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => {
+            state.static_store.invalidate_cache();
+            Json(resp).into_response()
+        }
         Err(err) => static_error_response(err),
     }
 }
@@ -483,12 +768,23 @@ async fn handle_static_create_folder(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateFolderRequest>,
 ) -> Response {
+    if let Some(parent) = req.parent_path.as_deref() {
+        if parent.trim_start_matches('/').starts_with("remote/") {
+            return match state.remote_sources.create_folder(&req.name, parent).await {
+                Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+                Err(err) => remote_op_error_response(err),
+            };
+        }
+    }
     match state.static_store.create_folder(
         &req.name,
         req.parent_path.as_deref(),
         req.group_id.as_deref(),
     ) {
-        Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+        Ok(resp) => {
+            state.static_store.invalidate_cache();
+            (StatusCode::CREATED, Json(resp)).into_response()
+        }
         Err(err) => static_error_response(err),
     }
 }
@@ -639,6 +935,16 @@ async fn handle_static_upload(
         )
             .into_response();
     }
+    if query.dir.trim_start_matches('/').starts_with("remote/") {
+        return match state
+            .remote_sources
+            .upload_binary_file(&query.dir, &query.name, &body, query.overwrite)
+            .await
+        {
+            Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+            Err(err) => remote_op_error_response(err),
+        };
+    }
     match state
         .static_store
         .upload_binary_file(&query.dir, &query.name, &body, query.overwrite)
@@ -699,6 +1005,37 @@ async fn handle_calendar_grill(
     Json(req): Json<GrillWorkTaskRequest>,
 ) -> impl IntoResponse {
     Json(run_gemini_grill(&state.repo_root, req).await)
+}
+
+/// POST /api/calendar/sync-jira（將 In Progress Jira 單卡與關聯同步至每日工作清單，Done 單卡自動打勾）
+async fn handle_calendar_sync_jira(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: CalendarSyncJiraRequest = if body.is_empty() {
+        CalendarSyncJiraRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+
+    if let Some(issues) = req.issues {
+        let date_key = req
+            .date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        return match sync_jira_issues_to_day(&state.repo_root, &date_key, &issues) {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+        };
+    }
+
+    match sync_jira_to_calendar_day(&state.repo_root, req.date.as_deref()).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
 }
 
 /// GET /api/calendar/gemini-config
@@ -766,12 +1103,87 @@ async fn handle_jira_test(State(state): State<Arc<AppState>>) -> impl IntoRespon
     Json(test_jira_connection(&state.repo_root).await)
 }
 
+/// POST /api/jira/gemini-discuss
+async fn handle_jira_gemini_discuss(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<JiraGeminiDiscussRequest>,
+) -> impl IntoResponse {
+    Json(run_jira_gemini_discuss(&state.repo_root, req).await)
+}
+
+#[derive(Deserialize)]
+struct JiraMetaQuery {
+    project: Option<String>,
+}
+
+/// GET /api/jira/meta?project=IEINBUIS（取得該專案允許的 Issue Types、優先級如 P1..P5、與必填日期欄位如 Finish ETA）
+async fn handle_jira_meta(
+    Query(q): Query<JiraMetaQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let project = q
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("IEINBUIS");
+    match crate::jira::get_project_create_meta(&state.repo_root, project).await {
+        Ok(meta) => Json(meta).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// POST /api/jira/plan/execute（執行經使用者確認的 Jira Implementation Plan）
+async fn handle_jira_plan_execute(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ExecuteJiraPlanRequest>,
+) -> Response {
+    match execute_jira_plan(&state.repo_root, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// PUT /api/jira/issues/:key/subtasks（直接更新單張 Jira 卡片的 Sub-tasks 並同步月曆工作清單）
+async fn handle_jira_issue_subtasks(
+    AxumPath(key): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<JiraUpdateSubtasksRequest>,
+) -> Response {
+    match update_jira_issue_subtasks(&state.repo_root, &key, req).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// POST /api/jira/issues（經使用者確認後建立 Jira 卡片並自動轉為 In Progress）
+async fn handle_jira_issue_create(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateJiraIssueRequest>,
+) -> Response {
+    match create_jira_issue(&state.repo_root, req).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
 /// GET /api/jira/issues?jql=...&maxResults=50
 async fn handle_jira_issues(
     Query(query): Query<JiraSearchQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    match search_jira_issues(&state.repo_root, query.jql.as_deref(), query.max_results).await {
+    let force = matches!(
+        query.force.as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes")
+    );
+    match crate::jira::search_jira_issues_cached(
+        &state.repo_root,
+        query.jql.as_deref(),
+        query.max_results,
+        force,
+    )
+    .await
+    {
         Ok(res) => Json(res).into_response(),
         Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
     }
@@ -788,6 +1200,17 @@ async fn handle_jira_issue_get(
     }
 }
 
+/// POST /api/jira/issues/batch
+async fn handle_jira_issues_batch_create(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BatchCreateJiraIssuesRequest>,
+) -> Response {
+    match create_jira_issues_batch(&state.repo_root, req).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
 /// POST /api/jira/issues/:key/comment
 async fn handle_jira_issue_comment(
     AxumPath(key): AxumPath<String>,
@@ -796,6 +1219,29 @@ async fn handle_jira_issue_comment(
 ) -> Response {
     match add_jira_comment(&state.repo_root, &key, req).await {
         Ok(comment) => (StatusCode::CREATED, Json(comment)).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// PUT /api/jira/issues/:key/comment/:comment_id
+async fn handle_jira_issue_comment_update(
+    AxumPath((key, comment_id)): AxumPath<(String, String)>,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<JiraUpdateCommentRequest>,
+) -> Response {
+    match update_jira_comment(&state.repo_root, &key, &comment_id, req).await {
+        Ok(comment) => Json(comment).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// DELETE /api/jira/issues/:key/comment/:comment_id
+async fn handle_jira_issue_comment_delete(
+    AxumPath((key, comment_id)): AxumPath<(String, String)>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    match delete_jira_comment(&state.repo_root, &key, &comment_id).await {
+        Ok(()) => Json(json!({ "ok": true, "deletedCommentId": comment_id })).into_response(),
         Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
     }
 }
@@ -831,7 +1277,20 @@ async fn handle_jira_issue_export_zdoc(
             .into_response();
     }
     let _ = state.static_store.create_folder("jira", Some("zdoc"), None);
-    let path = format!("zdoc/jira/{clean_key}.md");
+    let raw_fname = req
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\') && !s.contains(".."))
+        .map(|s| {
+            if s.ends_with(".md") {
+                s.to_string()
+            } else {
+                format!("{s}.md")
+            }
+        })
+        .unwrap_or_else(|| format!("{clean_key}.md"));
+    let path = format!("zdoc/jira/{raw_fname}");
     let heading = req
         .summary
         .as_deref()
@@ -866,10 +1325,261 @@ async fn handle_jira_draft_save(
     }
 }
 
+/// GET /api/gcal?month=YYYY-MM
+async fn handle_gcal_month(
+    Query(query): Query<CalendarMonthQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    Json(get_gcal_month(&state.repo_root, query.month.as_deref()))
+}
+
+/// GET /api/gcal/pending?month=YYYY-MM
+async fn handle_gcal_pending(
+    Query(query): Query<CalendarMonthQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    Json(build_pending_calendar_sync(
+        &state.repo_root,
+        query.month.as_deref(),
+    ))
+}
+
+/// POST /api/gcal/apply-sync
+async fn handle_gcal_apply_sync(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ApplyRemoteGCalSyncRequest>,
+) -> Response {
+    match apply_remote_calendar_sync(&state.repo_root, req) {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// POST /api/gcal/categories
+async fn handle_gcal_category_upsert(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertGCalCategoryRequest>,
+) -> Response {
+    match upsert_gcal_category(&state.repo_root, req) {
+        Ok(categories) => Json(json!({ "ok": true, "categories": categories })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// DELETE /api/gcal/categories/:id
+async fn handle_gcal_category_delete(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    match delete_gcal_category(&state.repo_root, &id) {
+        Ok(categories) => Json(json!({ "ok": true, "categories": categories })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// POST /api/gcal/events
+async fn handle_gcal_event_create(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateGCalEventRequest>,
+) -> Response {
+    match create_gcal_event(&state.repo_root, req) {
+        Ok(ev) => (StatusCode::CREATED, Json(ev)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// DELETE /api/gcal/events/:id
+async fn handle_gcal_event_delete(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    match delete_gcal_event(&state.repo_root, &id) {
+        Ok(deleted) => Json(json!({ "ok": true, "deleted": deleted })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// GET /api/mcp/status
+async fn handle_mcp_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut status = mcp_install_status();
+    let live = fetch_agy_live_status(&state.repo_root, false).await;
+    if live.ok {
+        status.bridge_connected = true;
+        status.one_click_ready = true;
+        status.mcp_servers = live.mcp_servers;
+    }
+    Json(status)
+}
+
+/// POST /api/mcp/install
+async fn handle_mcp_install(State(state): State<Arc<AppState>>) -> Response {
+    let Ok(exe) = std::env::current_exe() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "無法取得目前執行檔路徑" })),
+        )
+            .into_response();
+    };
+    match install_mcp_config(&exe, &state.repo_root) {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/mcp/sync/calendar（一鍵驅動 Antigravity MCP 同步 Google Calendar）
+async fn handle_mcp_sync_calendar(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: McpSyncCalendarRequest = if body.is_empty() {
+        McpSyncCalendarRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let res = run_one_click_mcp_sync(&state.repo_root, "calendar", req.month.as_deref(), None).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+/// POST /api/mcp/sync/gdrive（一鍵驅動 Antigravity MCP 手動上傳 zdoc 至 Google Drive）
+async fn handle_mcp_sync_gdrive(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: McpSyncGDriveRequest = if body.is_empty() {
+        McpSyncGDriveRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let res = run_one_click_mcp_sync(&state.repo_root, "gdrive", None, req.groups.as_deref()).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+/// POST /api/mcp/sync/all（一鍵同步 Google Calendar 與 Google Drive）
+async fn handle_mcp_sync_all(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: McpSyncCalendarRequest = if body.is_empty() {
+        McpSyncCalendarRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let res = run_one_click_mcp_sync(&state.repo_root, "all", req.month.as_deref(), None).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+/// GET /api/gemini/token-quota
+async fn handle_gemini_token_quota_get(
+    Query(query): Query<ForceRefreshQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let agy = state.static_store.antigravity_home();
+    let mut quota = compute_gemini_token_quota(&state.repo_root, agy.as_deref());
+    let live = fetch_agy_live_status(&state.repo_root, query.is_force()).await;
+    if live.ok && live.signed_in && !live.quota_groups.is_empty() {
+        apply_live_agy_quota(&mut quota, &live.quota_groups);
+    }
+    Json(quota)
+}
+
+/// PUT /api/gemini/token-quota/config
+async fn handle_gemini_token_quota_config_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TokenQuotaConfig>,
+) -> Response {
+    match save_quota_config(&state.repo_root, req) {
+        Ok(_) => {
+            let agy = state.static_store.antigravity_home();
+            let mut quota = compute_gemini_token_quota(&state.repo_root, agy.as_deref());
+            let live = fetch_agy_live_status(&state.repo_root, false).await;
+            if live.ok && live.signed_in && !live.quota_groups.is_empty() {
+                apply_live_agy_quota(&mut quota, &live.quota_groups);
+            }
+            Json(quota).into_response()
+        }
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
 /// GET /api/antigravity/account-status
-async fn handle_google_account_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+async fn handle_google_account_status(
+    Query(query): Query<ForceRefreshQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
     state.live.refresh_from_disk();
-    Json(state.live.google_account_status())
+    let disk_status = state.live.google_account_status();
+    let live = fetch_agy_live_status(&state.repo_root, query.is_force()).await;
+    if live.ok {
+        if live.signed_in {
+            return Json(GoogleAccountStatus {
+                connected: true,
+                status: "connected".to_string(),
+                account_email: live.account_email.or(disk_status.account_email),
+                checked_source: live.driver,
+                message: live.message,
+            });
+        }
+        return Json(GoogleAccountStatus {
+            connected: false,
+            status: "not_signed_in".to_string(),
+            account_email: None,
+            checked_source: live.driver,
+            message: live.message,
+        });
+    }
+    Json(disk_status)
+}
+
+/// GET /api/antigravity/live-status
+async fn handle_antigravity_live_status(
+    Query(query): Query<ForceRefreshQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let live = fetch_agy_live_status(&state.repo_root, query.is_force()).await;
+    Json(live)
+}
+
+/// POST /api/antigravity/chat（直接與 Antigravity Gemini 對話，支援多輪 conversationId 與 MCP 工具）
+async fn handle_antigravity_chat(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AntigravityChatRequest>,
+) -> Response {
+    if req.prompt.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "prompt 不可為空" })),
+        )
+            .into_response();
+    }
+    let res = ask_antigravity_gemini(
+        &state.repo_root,
+        req.prompt.trim(),
+        req.model.as_deref(),
+        req.conversation_id.as_deref(),
+        req.enable_mcp,
+    )
+    .await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
 }
 
 /// GET /api/static/raw?path=<encoded_path>
@@ -1272,4 +1982,461 @@ pub fn export_static_site(repo_root: &Path, export_dir: &Path) -> std::io::Resul
 
     println!("✅ 已成功匯出靜態網站至: {}", export_dir.display());
     Ok(())
+}
+
+
+// ── Calendar Interval Report & Google Slides Handlers ──────────────────────
+
+#[derive(Debug, Deserialize)]
+struct CalendarReportQuery {
+    start: String,
+    end: String,
+}
+
+async fn handle_calendar_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<CalendarReportQuery>,
+) -> impl IntoResponse {
+    match crate::calendar::build_calendar_interval_report(&state.repo_root, &q.start, &q.end) {
+        Ok(report) => Json(report).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_calendar_slides_config_get(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    Json(crate::calendar::load_slides_report_config(&state.repo_root))
+}
+
+async fn handle_calendar_slides_config_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::calendar::UpdateSlidesReportConfigRequest>,
+) -> impl IntoResponse {
+    match crate::calendar::save_slides_report_config(&state.repo_root, req) {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_calendar_report_slides(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::mcp::GoogleSlidesReportRequest>,
+) -> impl IntoResponse {
+    let res = crate::mcp::run_google_slides_report(&state.repo_root, req).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+// ── Self-Hosted Corporate GitLab Handlers ──────────────────────────────────
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GitLabListQuery {
+    search: Option<String>,
+    scope: Option<String>,
+    state: Option<String>,
+    per_page: Option<usize>,
+    group_id: Option<u64>,
+    starred: Option<bool>,
+    #[serde(rename = "ref")]
+    ref_name: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitLabNoteRequest {
+    body: String,
+}
+
+async fn handle_gitlab_config_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::gitlab::get_gitlab_config_public(&state.repo_root))
+}
+
+async fn handle_gitlab_config_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::gitlab::UpdateGitLabConfigRequest>,
+) -> impl IntoResponse {
+    match crate::gitlab::update_gitlab_config(&state.repo_root, req) {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_test(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::gitlab::test_gitlab_connection(&state.repo_root).await)
+}
+
+async fn handle_gitlab_dashboard(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::gitlab::get_gitlab_dashboard(&state.repo_root).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_todos(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_todos(&state.repo_root, q.state.as_deref()).await {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_todo_done(
+    State(state): State<Arc<AppState>>,
+    AxumPath(todo_id): AxumPath<u64>,
+) -> impl IntoResponse {
+    match crate::gitlab::mark_gitlab_todo_done(&state.repo_root, todo_id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_events(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_events(&state.repo_root, q.per_page.unwrap_or(25)).await {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_groups(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_groups(&state.repo_root).await {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_snippets(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_snippets(&state.repo_root).await {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_projects(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_projects_filtered(
+        &state.repo_root,
+        q.search.as_deref(),
+        q.per_page.unwrap_or(50),
+        q.group_id,
+        q.starred.unwrap_or(false),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_tree(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<u64>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_tree(
+        &state.repo_root,
+        project_id,
+        q.ref_name.as_deref(),
+        q.path.as_deref(),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_blob(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<u64>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    let Some(path) = q.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少檔案路徑 path 參數" })),
+        )
+            .into_response();
+    };
+    match crate::gitlab::get_gitlab_blob_raw(
+        &state.repo_root,
+        project_id,
+        path,
+        q.ref_name.as_deref(),
+    )
+    .await
+    {
+        Ok(blob) => Json(blob).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_branches(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<u64>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_branches(&state.repo_root, project_id).await {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_commits(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<u64>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_commits(
+        &state.repo_root,
+        project_id,
+        q.ref_name.as_deref(),
+        q.per_page.unwrap_or(25),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_pipeline_jobs(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, pipeline_id)): AxumPath<(u64, u64)>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_pipeline_jobs(&state.repo_root, project_id, pipeline_id).await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_mr_detail(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, mr_iid)): AxumPath<(u64, u64)>,
+) -> impl IntoResponse {
+    match crate::gitlab::get_gitlab_mr_detail(&state.repo_root, project_id, mr_iid).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_mr_note_add(
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, mr_iid)): AxumPath<(u64, u64)>,
+    Json(req): Json<GitLabNoteRequest>,
+) -> impl IntoResponse {
+    match crate::gitlab::add_gitlab_mr_note(&state.repo_root, project_id, mr_iid, &req.body).await {
+        Ok(note) => (StatusCode::CREATED, Json(note)).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_merge_requests(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_merge_requests(
+        &state.repo_root,
+        q.scope.as_deref(),
+        q.state.as_deref(),
+        q.search.as_deref(),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_pipelines(
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<u64>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_pipelines(
+        &state.repo_root,
+        project_id,
+        q.per_page.unwrap_or(20),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gitlab_issues(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GitLabListQuery>,
+) -> impl IntoResponse {
+    match crate::gitlab::list_gitlab_issues(
+        &state.repo_root,
+        q.scope.as_deref(),
+        q.state.as_deref(),
+        q.search.as_deref(),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(msg) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+// ── Dynamic Sandbox Custom Tabs Handlers ───────────────────────────────────
+
+async fn handle_custom_tabs_list(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::custom_tabs::list_custom_tabs(&state.repo_root))
+}
+
+async fn handle_custom_tabs_get(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match crate::custom_tabs::get_custom_tab(&state.repo_root, &id) {
+        Ok(tab) => Json(tab).into_response(),
+        Err(msg) => (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_custom_tabs_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match crate::custom_tabs::delete_custom_tab(&state.repo_root, &id) {
+        Ok(deleted) => Json(json!({ "deleted": deleted })).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_custom_tabs_data_get(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match crate::custom_tabs::get_custom_tab_data(&state.repo_root, &id) {
+        Ok(data) => Json(data).into_response(),
+        Err(msg) => (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_custom_tabs_data_put(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(data): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    match crate::custom_tabs::save_custom_tab_data(&state.repo_root, &id, data) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_custom_tabs_gemini_discuss(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::custom_tabs::CustomTabGeminiDiscussRequest>,
+) -> impl IntoResponse {
+    Json(crate::custom_tabs::run_custom_tab_gemini_discuss(&state.repo_root, req).await)
+}
+
+async fn handle_custom_tabs_plan_execute(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::custom_tabs::ExecuteCustomTabPlanRequest>,
+) -> impl IntoResponse {
+    match crate::custom_tabs::execute_custom_tab_plan(&state.repo_root, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+// ── Google Drive Pull Restore Handler ──────────────────────────────────────
+
+async fn handle_mcp_sync_gdrive_restore(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "gdrive-restore", None, None).await;
+    state.static_store.invalidate_cache();
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+// ── Cross-Device nina-sui-wiki Hub Handlers ────────────────────────────────
+
+async fn handle_wiki_templates(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::gdrive_sync::build_wiki_templates(&state.repo_root))
+}
+
+async fn handle_wiki_sync(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "wiki", None, None).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+async fn handle_wiki_pull_inbox(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "wiki-pull", None, None).await;
+    state.static_store.invalidate_cache();
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    }
+}
+
+// ── Remote Server HeartBeat & Multi-Node Live Activity Handlers ────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteScriptQuery {
+    hub_url: Option<String>,
+}
+
+async fn handle_live_heartbeat(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<crate::antigravity::RemoteNodeHeartbeatRequest>,
+) -> impl IntoResponse {
+    let token_hdr = headers
+        .get("x-nina-live-token")
+        .and_then(|v| v.to_str().ok());
+    if !state.live.verify_live_token(token_hdr) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "無效或缺少 X-Nina-Live-Token 權杖" })),
+        )
+            .into_response();
+    }
+    let view = state.live.ingest_remote_heartbeat(req);
+    Json(view).into_response()
+}
+
+async fn handle_live_nodes(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.live.list_remote_nodes())
+}
+
+async fn handle_live_remote_script(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RemoteScriptQuery>,
+) -> impl IntoResponse {
+    let hub = q
+        .hub_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:4173");
+    Json(state.live.remote_script(hub))
 }

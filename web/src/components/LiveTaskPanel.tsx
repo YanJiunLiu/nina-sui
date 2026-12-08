@@ -6,6 +6,7 @@ import type {
   LiveTaskEvent,
   LiveTaskStatus,
   LiveTaskStep,
+  RemoteNodeView,
 } from '../types/companion';
 import { formatClockTime, getFileTypeMeta } from '../utils/markdown';
 import {
@@ -127,6 +128,8 @@ export const LiveTaskPanel: React.FC<LiveTaskPanelProps> = ({
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [remoteNodes, setRemoteNodes] = useState<RemoteNodeView[]>([]);
+  const [nodeFilter, setNodeFilter] = useState<'all' | 'local' | string>('all');
 
   const lastArtifactKeyRef = useRef<string>('');
 
@@ -154,16 +157,35 @@ export const LiveTaskPanel: React.FC<LiveTaskPanelProps> = ({
     [onLiveSnapshotChange, onArtifactsUpdated]
   );
 
+  const fetchRemoteNodes = useCallback(async () => {
+    try {
+      const res = await fetch('/api/live/nodes');
+      if (res.ok) {
+        setRemoteNodes(await res.json());
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const fetchLiveState = useCallback(async () => {
     try {
       const res = await fetch('/api/live/state');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: LiveCaptureSnapshot = await res.json();
       applySnapshot(data);
+      void fetchRemoteNodes();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '無法連線至即時狀態端點');
     }
-  }, [applySnapshot]);
+  }, [applySnapshot, fetchRemoteNodes]);
+
+  useEffect(() => {
+    if (!open) return;
+    void fetchRemoteNodes();
+    const id = window.setInterval(() => void fetchRemoteNodes(), 5000);
+    return () => window.clearInterval(id);
+  }, [open, fetchRemoteNodes]);
 
   useEffect(() => {
     fetchLiveState();
@@ -370,6 +392,39 @@ export const LiveTaskPanel: React.FC<LiveTaskPanelProps> = ({
             </span>
           </div>
 
+          {/* Multi-Node Filter Bar (Local + Remote Server HeartBeat Nodes) */}
+          {remoteNodes.length > 0 && (
+            <div className="live-node-bar" role="tablist" aria-label="節點切換">
+              <button
+                type="button"
+                className={`live-node-pill ${nodeFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setNodeFilter('all')}
+              >
+                全部節點 ({1 + remoteNodes.length})
+              </button>
+              <button
+                type="button"
+                className={`live-node-pill ${nodeFilter === 'local' ? 'active' : ''}`}
+                onClick={() => setNodeFilter('local')}
+              >
+                <span className="live-node-dot is-online" />
+                本機
+              </button>
+              {remoteNodes.map((n) => (
+                <button
+                  key={n.nodeId}
+                  type="button"
+                  className={`live-node-pill ${nodeFilter === n.nodeId ? 'active' : ''}`}
+                  onClick={() => setNodeFilter(n.nodeId)}
+                  title={`${n.hostName} · ${n.health} (${n.secondsSinceHeartbeat}s ago)`}
+                >
+                  <span className={`live-node-dot is-${n.health}`} />
+                  {n.hostName}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Multi-Task Scope & Event Filter Bar */}
           {allTasks.length > 0 && (
             <div className="live-scope-bar">
@@ -429,7 +484,55 @@ export const LiveTaskPanel: React.FC<LiveTaskPanelProps> = ({
         <div className="live-body">
           {errorMsg && <div className="set-alert err">{errorMsg}</div>}
 
-          {visibleTasks.length === 0 ? (
+          {/* Remote Server HeartBeat Nodes */}
+          {nodeFilter !== 'local' &&
+            remoteNodes
+              .filter((n) => nodeFilter === 'all' || n.nodeId === nodeFilter)
+              .map((node) => (
+                <article key={node.nodeId} className={`live-remote-card is-${node.health}`}>
+                  <div className="live-remote-head">
+                    <div className="live-remote-title">
+                      <span className={`live-node-dot is-${node.health}`} />
+                      <strong>{node.hostName}</strong>
+                      <span className={`live-remote-badge is-${node.health}`}>
+                        {node.health === 'online'
+                          ? node.status === 'running'
+                            ? '執行中'
+                            : '線上'
+                          : node.health === 'stale'
+                            ? '心跳延遲'
+                            : '已離線'}
+                      </span>
+                    </div>
+                    <span className="live-remote-age mono">
+                      {node.secondsSinceHeartbeat <= 2
+                        ? '剛剛'
+                        : `${node.secondsSinceHeartbeat}s 前`}
+                    </span>
+                  </div>
+                  {node.currentTask && (
+                    <div className="live-remote-task">{node.currentTask}</div>
+                  )}
+                  {node.lastTool && (
+                    <div className="live-remote-tool">
+                      最近工具：<code>{node.lastTool}</code>
+                    </div>
+                  )}
+                  {node.recentEvents.length > 0 && (
+                    <div className="live-remote-events">
+                      {node.recentEvents.slice(0, 4).map((ev, idx) => (
+                        <div key={`${node.nodeId}-ev-${idx}`} className="live-remote-ev-row">
+                          <span className="mono">{formatClockTime(ev.timestamp)}</span>
+                          <span className="live-remote-ev-type">{ev.eventType}</span>
+                          <span className="live-remote-ev-msg">{ev.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              ))}
+
+          {nodeFilter !== 'all' && nodeFilter !== 'local' ? null : visibleTasks.length === 0 ? (
             <div className="live-empty">
               <IconActivity size={24} />
               <h3>尚未偵測到進行中的 Gemini 任務</h3>

@@ -45,13 +45,96 @@
   position: relative;
 }
 
-/* Layer 2: Compact Search + Group Select */
+/* Layer 2: Scope Tabs (Local / Remote) + Compact Search + Group Select */
 .sidebar-controls {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 4px 12px 10px;
   border-bottom: 1px solid var(--border);
+}
+
+.sidebar-scope-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.sidebar-scope-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sidebar-scope-tab:hover {
+  color: var(--ink-1);
+}
+
+.sidebar-scope-tab.active {
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.sidebar-scope-cnt {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--ink-2);
+}
+
+.sidebar-scope-tab.active .sidebar-scope-cnt {
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--brand);
+}
+
+.tree-remote-host-block {
+  margin-bottom: 12px;
+}
+
+.tree-remote-host-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  margin: 4px 0 6px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tree-remote-host-head:hover {
+  border-color: var(--border-strong, #cbd5e1);
+}
+
+.tree-remote-host-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-search-box {
@@ -795,4 +878,83 @@
   font-size: 11px;
   line-height: 1.4;
   word-break: break-word;
+}
+
+
+/* Batch Delete Controls for brain & conversations */
+.tree-group-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tree-group-batch-btn:hover {
+  border-color: var(--err-border);
+  color: var(--err);
+  background: var(--err-soft);
+}
+
+.tree-group-batch-btn.active {
+  border-color: var(--brand-border);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.tree-batch-bar {
+  margin: 4px 8px 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tree-batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tree-batch-cnt {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--ink-2);
+}
+
+.tree-batch-confirm {
+  padding-top: 6px;
+  border-top: 1px dashed var(--err-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--err);
+}
+
+.tree-batch-confirm-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.tree-batch-checkbox {
+  flex-shrink: 0;
+  margin-right: 4px;
+  cursor: pointer;
+}
+
+.tree-row.is-batch-checked {
+  background: var(--err-soft);
 }

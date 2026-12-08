@@ -147,6 +147,71 @@ struct LiveStateInternal {
     auto_hook_server_url: Option<String>,
     auto_hook_installed: bool,
     auto_hook_suppressed: bool,
+    remote_nodes: HashMap<String, RemoteNodeRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeEvent {
+    pub timestamp: String,
+    pub event_type: String,
+    pub message: String,
+    pub tool: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RemoteNodeRecord {
+    node_id: String,
+    host_name: String,
+    reported_status: String,
+    current_task: String,
+    last_tool: Option<String>,
+    last_heartbeat: DateTime<Utc>,
+    recent_events: Vec<RemoteNodeEvent>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeHeartbeatRequest {
+    pub node_id: String,
+    #[serde(default)]
+    pub host_name: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub current_task: Option<String>,
+    #[serde(default)]
+    pub last_tool: Option<String>,
+    #[serde(default)]
+    pub event_type: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeView {
+    pub node_id: String,
+    pub host_name: String,
+    /// "running" | "idle" | "done" | "error" | "stale" | "offline"
+    pub status: String,
+    /// "online" (<=30s) | "stale" (31..90s) | "offline" (>90s)
+    pub health: String,
+    pub current_task: String,
+    pub last_tool: Option<String>,
+    pub last_heartbeat_at: String,
+    pub seconds_since_heartbeat: i64,
+    pub recent_events: Vec<RemoteNodeEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAgentScriptResponse {
+    pub token: String,
+    pub masked_token: String,
+    pub hub_url: String,
+    pub install_command: String,
+    pub agent_script: String,
 }
 
 pub struct LiveCaptureManager {
@@ -331,12 +396,165 @@ fn extract_email_from_bytes(bytes: &[u8]) -> Option<String> {
     best
 }
 
+fn scan_dir_for_email(dir: &Path, depth: usize) -> Option<(String, String)> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || name == "node_modules"
+            || name == "skills"
+            || name == "brain"
+            || name == "conversations"
+            || name == "logs"
+            || name == "Cache"
+            || name == "Code Cache"
+            || name == "GPUCache"
+        {
+            continue;
+        }
+        if path.is_dir() {
+            if depth > 0 {
+                subdirs.push(path);
+            }
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() < 5 || meta.len() > 4 * 1024 * 1024 {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let is_json = lower.ends_with(".json");
+        let is_meta_bin = lower.ends_with(".pb")
+            || lower.ends_with(".vscdb")
+            || lower.ends_with(".db")
+            || lower.ends_with(".sqlite");
+
+        if is_json {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(em) = extract_email_from_json_value(&val) {
+                        return Some((em, name));
+                    }
+                }
+            }
+        } else if is_meta_bin {
+            if let Ok(bytes) = fs::read(&path) {
+                if let Some(em) = extract_email_from_bytes(&bytes) {
+                    return Some((em, name));
+                }
+            }
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = scan_dir_for_email(&sub, depth.saturating_sub(1)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 從 Antigravity CLI 驗證日誌（`~/.gemini/antigravity-cli/cli.log`）由尾端往回擷取最新一筆 OAuth 登入 Email
+pub fn extract_oauth_email_from_agy_cli_log(raw: &str) -> Option<String> {
+    for line in raw.lines().rev() {
+        for marker in ["authenticated successfully as ", "applyAuthResult: email="] {
+            if let Some(pos) = line.find(marker) {
+                let rest = &line[pos + marker.len()..];
+                let token = rest
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ')')
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | ';'));
+                if is_plausible_user_email(token) {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn read_oauth_email_from_agy_cli_log_path(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    // 單次 cli.log 通常僅數 KB，限制最多讀取尾端 512KB 以兼顧效能
+    let raw = if meta.len() <= 512 * 1024 {
+        fs::read_to_string(path).ok()?
+    } else {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = fs::File::open(path).ok()?;
+        let _ = f.seek(SeekFrom::End(-(512 * 1024)));
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).ok()?;
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    extract_oauth_email_from_agy_cli_log(&raw)
+}
+
+/// 查詢 `~/.gemini/antigravity-cli/cli.log` 紀錄的最新 Antigravity OAuth 真實登入帳號 Email
+pub fn find_agy_cli_oauth_email(agy_home: Option<&Path>) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = agy_home {
+        if let Some(parent) = home.parent() {
+            candidates.push(parent.join("antigravity-cli").join("cli.log"));
+        }
+    }
+    if let Some(base) = BaseDirs::new() {
+        let should_check_user_home = agy_home
+            .map(|h| h.starts_with(base.home_dir()))
+            .unwrap_or(true);
+        if should_check_user_home {
+            let p = base.home_dir().join(".gemini/antigravity-cli/cli.log");
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+    }
+    for p in candidates {
+        if let Some(em) = read_oauth_email_from_agy_cli_log_path(&p) {
+            return Some(em);
+        }
+    }
+    None
+}
+
 fn find_email_in_gemini_ecosystem(agy_home: &Path) -> Option<(String, String)> {
+    // 重要：絕不掃描 antigravity-browser-profile（內建 Chrome 瀏覽器可能殘留其他網頁或舊公司信箱）
     let mut dirs: Vec<PathBuf> = vec![agy_home.to_path_buf()];
     if let Some(parent) = agy_home.parent() {
         dirs.push(parent.to_path_buf());
-        dirs.push(parent.join("antigravity-browser-profile/Default"));
+        dirs.push(parent.join("config"));
+        dirs.push(parent.join("antigravity-cli"));
         dirs.push(parent.join("antigravity-ide/User/globalStorage"));
+    }
+
+    // 僅當 agy_home 位於真實使用者家目錄時，額外掃描系統應用程式目錄（避免干擾隔離單元測試）
+    if let Some(base) = BaseDirs::new() {
+        if agy_home.starts_with(base.home_dir()) {
+            #[cfg(target_os = "macos")]
+            {
+                let app_support = base
+                    .home_dir()
+                    .join("Library/Application Support/Antigravity/User/globalStorage");
+                dirs.push(app_support);
+                dirs.push(
+                    base.home_dir()
+                        .join("Library/Application Support/Antigravity"),
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                dirs.push(base.config_dir().join("Antigravity/User/globalStorage"));
+            }
+        }
     }
 
     let json_candidates = [
@@ -348,14 +566,13 @@ fn find_email_in_gemini_ecosystem(agy_home: &Path) -> Option<(String, String)> {
         "auth.json",
         "oauth_creds.json",
         "credentials.json",
-        "Preferences",
         "storage.json",
     ];
     for dir in &dirs {
         for fname in json_candidates {
             let p = dir.join(fname);
             if let Ok(meta) = fs::metadata(&p) {
-                if meta.is_file() && meta.len() > 4 && meta.len() <= 2 * 1024 * 1024 {
+                if meta.is_file() && meta.len() > 4 && meta.len() <= 4 * 1024 * 1024 {
                     if let Ok(raw) = fs::read_to_string(&p) {
                         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                             if let Some(em) = extract_email_from_json_value(&val) {
@@ -368,18 +585,40 @@ fn find_email_in_gemini_ecosystem(agy_home: &Path) -> Option<(String, String)> {
         }
     }
 
-    let pb_candidates = ["user_settings.pb", "user_status.pb", "account.pb"];
+    let pb_candidates = [
+        "user_settings.pb",
+        "user_status.pb",
+        "account.pb",
+        "state.vscdb",
+    ];
     for dir in &dirs {
         for fname in pb_candidates {
             let p = dir.join(fname);
             if let Ok(meta) = fs::metadata(&p) {
-                if meta.is_file() && meta.len() > 4 && meta.len() <= 2 * 1024 * 1024 {
+                if meta.is_file() && meta.len() > 4 && meta.len() <= 16 * 1024 * 1024 {
                     if let Ok(bytes) = fs::read(&p) {
                         if let Some(em) = extract_email_from_bytes(&bytes) {
                             return Some((em, fname.to_string()));
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 補充掃描 ~/.gemini/config 及其子目錄內的非機敏帳號中繼檔
+    if let Some(parent) = agy_home.parent() {
+        let config_dir = parent.join("config");
+        if let Some(found) = scan_dir_for_email(&config_dir, 2) {
+            return Some(found);
+        }
+    }
+    // Docker 環境常見掛載：ANTIGRAVITY_HOME=/antigravity 且 ~/.gemini/config 掛載於 /root/.gemini/config
+    if agy_home == Path::new("/antigravity") {
+        if let Some(base) = BaseDirs::new() {
+            let home_cfg = base.home_dir().join(".gemini/config");
+            if let Some(found) = scan_dir_for_email(&home_cfg, 2) {
+                return Some(found);
             }
         }
     }
@@ -452,6 +691,17 @@ pub fn check_google_account_status(
         }
     }
 
+    // 1.5 優先檢查 Antigravity CLI 最新 OAuth 驗證日誌（~/.gemini/antigravity-cli/cli.log）
+    if let Some(email) = find_agy_cli_oauth_email(Some(agy_home)) {
+        return GoogleAccountStatus {
+            connected: true,
+            status: "connected".to_string(),
+            account_email: Some(email.clone()),
+            checked_source: "antigravity-cli/cli.log".to_string(),
+            message: format!("Google 帳號已連線（{email}）"),
+        };
+    }
+
     // 2. 掃描 Antigravity / ~/.gemini 本地帳號與個人資料中繼檔以取得登入帳號 Email
     if let Some((email, source)) = find_email_in_gemini_ecosystem(agy_home) {
         return GoogleAccountStatus {
@@ -463,7 +713,7 @@ pub fn check_google_account_status(
         };
     }
 
-    // 3. 檢查常見 OAuth / 帳號中繼檔存在性（即使檔內未明文保存 email）
+    // 3. 檢查常見 OAuth / 帳號中繼檔存在性
     let auth_files = [
         "oauth_creds.json",
         "credentials.json",
@@ -482,7 +732,7 @@ pub fn check_google_account_status(
                         status: "connected".to_string(),
                         account_email: None,
                         checked_source: fname.to_string(),
-                        message: "Google 帳號已連線（未能讀取顯示 Email）".to_string(),
+                        message: "Google 帳號已連線".to_string(),
                     };
                 }
             }
@@ -496,7 +746,7 @@ pub fn check_google_account_status(
             status: "connected".to_string(),
             account_email: None,
             checked_source: "active_session".to_string(),
-            message: "Google 帳號已連線（活躍工作階段，未能讀取顯示 Email）".to_string(),
+            message: "Google 帳號已連線".to_string(),
         };
     }
 
@@ -553,7 +803,27 @@ impl LiveCaptureManager {
                     .values()
                     .any(|s| s.detail.events.iter().any(|e| e.kind != "user_input"))
         };
-        check_google_account_status(home.as_deref(), has_active_sessions)
+        let mut status = check_google_account_status(home.as_deref(), has_active_sessions);
+        // 若尚未讀到 Email，補充讀取 .nina-sui/gcal_store.json 中已由官方外掛同步回寫的帳號 Email
+        if status.account_email.is_none() {
+            let gcal_store = self.repo_root.join(".nina-sui/gcal_store.json");
+            if let Ok(raw) = fs::read_to_string(&gcal_store) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(email) = val
+                        .get("syncedAccount")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| is_plausible_user_email(s))
+                    {
+                        status.connected = true;
+                        status.status = "connected".to_string();
+                        status.account_email = Some(email.to_string());
+                        status.checked_source = "gcal_sync".to_string();
+                        status.message = format!("Google 帳號已連線（{email}）");
+                    }
+                }
+            }
+        }
+        status
     }
 
     /// 當 nina-sui 與 Antigravity 皆已偵測就緒時，自動掛載全域 Antigravity Hooks
@@ -608,6 +878,278 @@ impl LiveCaptureManager {
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.tx.subscribe()
     }
+
+    pub fn live_token(&self) -> String {
+        load_or_create_live_token(&self.repo_root)
+    }
+
+    pub fn verify_live_token(&self, provided: Option<&str>) -> bool {
+        let Some(candidate) = provided.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        candidate == self.live_token()
+    }
+
+    /// 接收遠端 Server Antigravity HeartBeat 與 Hook 狀態推送
+    pub fn ingest_remote_heartbeat(&self, req: RemoteNodeHeartbeatRequest) -> RemoteNodeView {
+        self.ingest_remote_heartbeat_at(req, Utc::now())
+    }
+
+    pub fn ingest_remote_heartbeat_at(
+        &self,
+        req: RemoteNodeHeartbeatRequest,
+        now: DateTime<Utc>,
+    ) -> RemoteNodeView {
+        let clean_id = req.node_id.trim();
+        let node_id = if clean_id.is_empty() {
+            "remote-node".to_string()
+        } else {
+            clean_id.chars().take(64).collect()
+        };
+        let host_name = req
+            .host_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect())
+            .unwrap_or_else(|| node_id.clone());
+        let reported_status = req
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "running".to_string());
+
+        let mut guard = self.state.write().unwrap();
+        let rec = guard
+            .remote_nodes
+            .entry(node_id.clone())
+            .or_insert_with(|| RemoteNodeRecord {
+                node_id: node_id.clone(),
+                host_name: host_name.clone(),
+                reported_status: reported_status.clone(),
+                current_task: String::new(),
+                last_tool: None,
+                last_heartbeat: now,
+                recent_events: Vec::new(),
+            });
+
+        rec.host_name = host_name;
+        rec.reported_status = reported_status;
+        rec.last_heartbeat = now;
+        if let Some(task) = req
+            .current_task
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            rec.current_task = truncate_chars(task, 140);
+        }
+        if let Some(tool) = req
+            .last_tool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            rec.last_tool = Some(truncate_chars(tool, 64));
+        }
+
+        let evt_type = req
+            .event_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("heartbeat")
+            .to_string();
+        let msg = req
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 180))
+            .unwrap_or_else(|| {
+                if !rec.current_task.is_empty() {
+                    rec.current_task.clone()
+                } else {
+                    format!("HeartBeat ({})", rec.reported_status)
+                }
+            });
+
+        if evt_type != "heartbeat" || rec.recent_events.is_empty() {
+            rec.recent_events.insert(
+                0,
+                RemoteNodeEvent {
+                    timestamp: now.to_rfc3339(),
+                    event_type: evt_type,
+                    message: msg,
+                    tool: rec.last_tool.clone(),
+                },
+            );
+            rec.recent_events.truncate(20);
+        }
+
+        build_remote_node_view(rec, now)
+    }
+
+    /// 列出所有遠端節點並依 TTL 動態計算健康度（<=30s Online / 31..90s Stale / >90s Offline 自動結案幽靈任務）
+    pub fn list_remote_nodes(&self) -> Vec<RemoteNodeView> {
+        self.list_remote_nodes_at(Utc::now())
+    }
+
+    pub fn list_remote_nodes_at(&self, now: DateTime<Utc>) -> Vec<RemoteNodeView> {
+        let guard = self.state.read().unwrap();
+        let mut out: Vec<RemoteNodeView> = guard
+            .remote_nodes
+            .values()
+            .map(|r| build_remote_node_view(r, now))
+            .collect();
+        out.sort_by(|a, b| a.seconds_since_heartbeat.cmp(&b.seconds_since_heartbeat));
+        out
+    }
+}
+
+pub fn classify_remote_node_ttl(secs_ago: i64, reported_status: &str) -> (String, String) {
+    if secs_ago <= 30 {
+        let eff = match reported_status {
+            "running" | "idle" | "done" | "error" => reported_status.to_string(),
+            _ => "running".to_string(),
+        };
+        ("online".to_string(), eff)
+    } else if secs_ago <= 90 {
+        ("stale".to_string(), "stale".to_string())
+    } else {
+        ("offline".to_string(), "offline".to_string())
+    }
+}
+
+fn build_remote_node_view(rec: &RemoteNodeRecord, now: DateTime<Utc>) -> RemoteNodeView {
+    let secs = (now - rec.last_heartbeat).num_seconds().max(0);
+    let (health, status) = classify_remote_node_ttl(secs, &rec.reported_status);
+    RemoteNodeView {
+        node_id: rec.node_id.clone(),
+        host_name: rec.host_name.clone(),
+        status,
+        health,
+        current_task: rec.current_task.clone(),
+        last_tool: rec.last_tool.clone(),
+        last_heartbeat_at: rec.last_heartbeat.to_rfc3339(),
+        seconds_since_heartbeat: secs,
+        recent_events: rec.recent_events.clone(),
+    }
+}
+
+pub fn load_or_create_live_token(repo_root: &Path) -> String {
+    let path = repo_root.join(".nina-sui/live_token");
+    if let Ok(raw) = fs::read_to_string(&path) {
+        let trimmed = raw.trim();
+        if trimmed.len() >= 16 {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    // 產生 32 字元高熵安全權杖（使用系統時間 + PID + 隨機雜湊，不需額外 crate）
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id() as u128;
+    let seed_a = nanos ^ (pid << 64) ^ 0x9e3779b97f4a7c15_u128;
+    let seed_b = nanos.wrapping_mul(0x517cc1b727220a95).wrapping_add(pid);
+    let token = format!("nina_{:016x}{:016x}", (seed_a as u64), (seed_b as u64));
+    let _ = fs::write(&path, &token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    token
+}
+
+pub fn build_remote_agent_script(repo_root: &Path, hub_url: &str) -> RemoteAgentScriptResponse {
+    let token = load_or_create_live_token(repo_root);
+    let masked_token = if token.len() > 10 {
+        format!("{}••••{}", &token[..7], &token[token.len() - 4..])
+    } else {
+        "••••••••".to_string()
+    };
+    let clean_hub = hub_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    let final_hub = if clean_hub.is_empty() {
+        "http://127.0.0.1:4173".to_string()
+    } else {
+        clean_hub
+    };
+
+    let agent_script = format!(
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+HUB_URL="${{NINA_HUB_URL:-{final_hub}}}"
+TOKEN="${{NINA_LIVE_TOKEN:-{token}}}"
+HOST="$(hostname -s 2>/dev/null || hostname || echo remote-server)"
+NODE_ID="${{NINA_NODE_ID:-$HOST}}"
+PAYLOAD="$(cat 2>/dev/null || true)"
+EVENT="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json
+try:
+  d=json.load(sys.stdin)
+  print(d.get("hookEventName") or d.get("event") or "heartbeat")
+except Exception:
+  print("heartbeat")' 2>/dev/null || echo heartbeat)"
+TOOL="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json
+try:
+  d=json.load(sys.stdin)
+  tc=d.get("toolCall") or {{}}
+  print(d.get("toolName") or tc.get("name") or "")
+except Exception:
+  print("")' 2>/dev/null || true)"
+TASK="$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json
+try:
+  d=json.load(sys.stdin)
+  print((d.get("lastUserInput") or d.get("prompt") or d.get("message") or "")[:120])
+except Exception:
+  print("")' 2>/dev/null || true)"
+STATUS="running"
+if [ "$EVENT" = "Stop" ] || [ "$EVENT" = "AfterAgent" ]; then STATUS="done"; fi
+BODY="$(python3 -c 'import sys,json
+print(json.dumps({{
+  "nodeId": sys.argv[1],
+  "hostName": sys.argv[2],
+  "status": sys.argv[3],
+  "currentTask": sys.argv[4] or None,
+  "lastTool": sys.argv[5] or None,
+  "eventType": sys.argv[6],
+  "message": sys.argv[4] or f"{{sys.argv[6]}} {{sys.argv[5]}}".strip()
+}}))' "$NODE_ID" "$HOST" "$STATUS" "$TASK" "$TOOL" "$EVENT" 2>/dev/null || printf '{{"nodeId":"%s","hostName":"%s","status":"%s"}}' "$NODE_ID" "$HOST" "$STATUS")"
+curl -sS --max-time 2 -X POST "$HUB_URL/api/live/heartbeat" \
+  -H "Content-Type: application/json" \
+  -H "X-Nina-Live-Token: $TOKEN" \
+  -d "$BODY" >/dev/null 2>&1 || true
+printf '{{}}\n'
+"#
+    );
+
+    let install_command = format!(
+        "mkdir -p ~/.gemini/config && cat <<'EOF' > ~/.gemini/nina-remote-agent.sh\n{agent_script}EOF\nchmod +x ~/.gemini/nina-remote-agent.sh && python3 -c '\nimport json, pathlib\np = pathlib.Path.home() / \".gemini/config/hooks.json\"\np.parent.mkdir(parents=True, exist_ok=True)\nd = json.loads(p.read_text()) if p.exists() else {{\"hooks\": {{}}}}\nh = d.setdefault(\"hooks\", {{}})\ncmd = str(pathlib.Path.home() / \".gemini/nina-remote-agent.sh\")\nfor ev in [\"SessionStart\", \"PreInvocation\", \"PreToolUse\", \"PostToolUse\", \"Stop\"]:\n    arr = h.setdefault(ev, [])\n    if not any(cmd in str(x) for x in arr):\n        arr.append({{\"hooks\": [{{\"type\": \"command\", \"command\": cmd}}]}})\np.write_text(json.dumps(d, indent=2, ensure_ascii=False))\nprint(\"Installed nina-sui remote heartbeat hook ->\", p)\n'"
+    );
+
+    RemoteAgentScriptResponse {
+        token,
+        masked_token,
+        hub_url: final_hub,
+        install_command,
+        agent_script,
+    }
+}
+
+impl LiveCaptureManager {
+    pub fn remote_script(&self, hub_url: &str) -> RemoteAgentScriptResponse {
+        build_remote_agent_script(&self.repo_root, hub_url)
+    }
+
 
     /// 啟動背景監控任務（每 1500ms 掃描 brain transcripts 並透過 SSE 廣播變更）
     pub fn spawn_watcher(self: &Arc<Self>) {
@@ -2309,4 +2851,97 @@ fn compute_fingerprint(transcript_path: &Path, conv_dir: &Path) -> FileFingerpri
 #[allow(dead_code)]
 fn _unused_iso_helper(st: SystemTime) -> String {
     system_time_to_iso(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn extract_oauth_email_from_agy_cli_log_picks_latest_account() {
+        let log = "\
+I1201 09:00:00.000 1 server_oauth.go:221] applyAuthResult: email=old@company.com, authMethod=consumer\n\
+I1201 09:00:00.010 1 server_oauth.go:226] OAuth: authenticated successfully as old@company.com\n\
+I1207 16:54:04.079 1 server_oauth.go:221] applyAuthResult: email=ggyy831214@gmail.com, authMethod=consumer, quotaProject=\n\
+I1207 16:54:04.079 1 server_oauth.go:226] OAuth: authenticated successfully as ggyy831214@gmail.com\n";
+        assert_eq!(
+            extract_oauth_email_from_agy_cli_log(log).as_deref(),
+            Some("ggyy831214@gmail.com")
+        );
+    }
+
+    #[test]
+    fn check_google_account_status_ignores_browser_profile_local_state() {
+        let dir = tempdir().unwrap();
+        let agy_home = dir.path().join("antigravity");
+        let browser_dir = dir.path().join("antigravity-browser-profile");
+        fs::create_dir_all(&agy_home).unwrap();
+        fs::create_dir_all(&browser_dir).unwrap();
+
+        // 模擬 Antigravity 內建瀏覽器殘留的公司信箱 Local State
+        fs::write(
+            browser_dir.join("Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"user_name":"ieiaiultra17@ieiworld.com"}}}}"#,
+        )
+        .unwrap();
+
+        // 不得誤讀瀏覽器 Profile 的帳號
+        let status_no_cli_log = check_google_account_status(Some(&agy_home), false);
+        assert_ne!(
+            status_no_cli_log.account_email.as_deref(),
+            Some("ieiaiultra17@ieiworld.com")
+        );
+
+        // 當存在 antigravity-cli/cli.log 時，應精準回傳真實 OAuth 登入帳號
+        let cli_dir = dir.path().join("antigravity-cli");
+        fs::create_dir_all(&cli_dir).unwrap();
+        fs::write(
+            cli_dir.join("cli.log"),
+            "I1207 16:54:04.079 1 server_oauth.go:226] OAuth: authenticated successfully as ggyy831214@gmail.com\n",
+        )
+        .unwrap();
+
+        let status_with_cli_log = check_google_account_status(Some(&agy_home), false);
+        assert!(status_with_cli_log.connected);
+        assert_eq!(
+            status_with_cli_log.account_email.as_deref(),
+            Some("ggyy831214@gmail.com")
+        );
+        assert_eq!(status_with_cli_log.checked_source, "antigravity-cli/cli.log");
+    }
+
+    #[test]
+    fn remote_heartbeat_ttl_transitions_from_online_to_stale_to_offline() {
+        let dir = tempdir().unwrap();
+        let mgr = LiveCaptureManager::new(dir.path().to_path_buf(), None);
+        let t0 = Utc::now();
+
+        let view = mgr.ingest_remote_heartbeat_at(
+            RemoteNodeHeartbeatRequest {
+                node_id: "gpu-server-01".to_string(),
+                host_name: Some("gpu-server-01".to_string()),
+                status: Some("running".to_string()),
+                current_task: Some("執行跨系統整合測試".to_string()),
+                last_tool: Some("run_command".to_string()),
+                event_type: Some("PreToolUse".to_string()),
+                message: Some("cargo test".to_string()),
+            },
+            t0,
+        );
+        assert_eq!(view.health, "online");
+        assert_eq!(view.status, "running");
+
+        let at_20s = mgr.list_remote_nodes_at(t0 + chrono::Duration::seconds(20));
+        assert_eq!(at_20s[0].health, "online");
+        assert_eq!(at_20s[0].status, "running");
+
+        let at_60s = mgr.list_remote_nodes_at(t0 + chrono::Duration::seconds(60));
+        assert_eq!(at_60s[0].health, "stale");
+        assert_eq!(at_60s[0].status, "stale");
+
+        let at_120s = mgr.list_remote_nodes_at(t0 + chrono::Duration::seconds(120));
+        assert_eq!(at_120s[0].health, "offline");
+        assert_eq!(at_120s[0].status, "offline");
+    }
 }

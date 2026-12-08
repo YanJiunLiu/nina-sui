@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { isPlainEnter } from '../utils/ime';
 import type {
   GeminiConfigPublic,
   GrillMessage,
@@ -486,7 +487,7 @@ export const GeminiGrillModal: React.FC<GeminiGrillModalProps> = ({
                         value={newSubtaskText}
                         onChange={(e) => setNewSubtaskText(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
+                          if (isPlainEnter(e)) {
                             e.preventDefault();
                             handleAddSubtaskToDraft();
                           }

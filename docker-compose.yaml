@@ -6,13 +6,18 @@ services:
     container_name: nina-sui
     ports:
       - "4173:4173"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # 掛載本機專案目錄
       - .:/nina-sui
       # 掛載本機 ~/.gemini/antigravity（直連 conversations、brain 與 zdoc 文件庫）
       - ${ANTIGRAVITY_HOME:-~/.gemini/antigravity}:/antigravity
+      # 掛載本機 ~/.gemini/config（供讀取 MCP 設定與已授權 Google 帳號顯示）
+      - ${GEMINI_CONFIG_DIR:-~/.gemini/config}:/root/.gemini/config:ro
       # 掛載本機 ~/.ssh（唯讀掛載 id_rsa / id_ed25519 等金鑰，供 SSH 遠端目錄連線與視覺選取使用）
       - ${SSH_DIR:-~/.ssh}:/root/.ssh:ro
     environment:
       - ANTIGRAVITY_HOME=/antigravity
+      - NINA_SUI_HOST_BRIDGE=http://host.docker.internal:4174
     restart: unless-stopped

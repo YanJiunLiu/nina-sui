@@ -27,7 +27,7 @@ function emptyDraft(): RemoteSourceInput {
     host: '',
     port: 22,
     username: null,
-    remotePath: '~/.gemini/antigravity/zdoc',
+    remotePath: '~/.gemini/antigravity',
     identityFile: null,
     enabled: true,
   };
@@ -259,7 +259,7 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
           </button>
         </div>
         <p className="set-help">
-          可同時加入多台遠端電腦的知識目錄，透過本機 OpenSSH 安全金鑰（自動支援 <code>~/.ssh/config</code> 與 <code>ssh-agent</code>）即時瀏覽、閱讀圖片與歸檔至本機 <code>zdoc</code>。
+          可同時加入多台遠端電腦的 Antigravity 目錄（預設 <code>~/.gemini/antigravity</code>），透過 OpenSSH 比照本機完整呈現 <code>conversations</code>、<code>brain</code> 與 <code>zdoc</code> 文件庫（若無 <code>zdoc</code> 自動建立），並支援新增、編輯、上傳與刪除。
         </p>
 
         {loading && sources.length === 0 ? (

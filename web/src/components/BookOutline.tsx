@@ -150,7 +150,15 @@ export const BookOutline: React.FC<BookOutlineProps> = ({
             {chapters.map((chapter) => {
               const chNum = String(chapter.chapterNumber).padStart(2, '0');
               const sourceText =
-                chapter.source === 'antigravity' ? 'Antigravity 對話' : '靜態產出';
+                chapter.source === 'antigravity'
+                  ? 'Antigravity 對話'
+                  : chapter.source === 'remote-zdoc'
+                    ? 'SSH 遠端 zdoc'
+                    : chapter.source.startsWith('remote')
+                      ? 'SSH 遠端'
+                      : chapter.source === 'zdoc'
+                        ? '本機 zdoc'
+                        : '靜態產出';
               return (
                 <section
                   key={chapter.id}
