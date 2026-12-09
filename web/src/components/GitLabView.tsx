@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPlainEnter } from '../utils/ime';
 import type {
   GitLabBlobContent,
@@ -6,17 +6,16 @@ import type {
   GitLabCommitSummary,
   GitLabConfigPublic,
   GitLabConnectionTestResult,
-  GitLabDashboardSummary,
   GitLabGroupSummary,
-  GitLabIssueSummary,
   GitLabJobSummary,
   GitLabMergeRequestSummary,
   GitLabMrDetail,
   GitLabPipelineSummary,
   GitLabProjectSummary,
-  GitLabSnippetSummary,
-  GitLabTodoItem,
   GitLabTreeEntry,
+  GitLabWikiSelectedProject,
+  GitLabWikiStatusResponse,
+  WikiBuildProgress,
 } from '../types/companion';
 import {
   IconCheck,
@@ -27,6 +26,7 @@ import {
   IconSearch,
   IconSend,
   IconSettings,
+  IconSparkle,
   IconX,
 } from './Icons';
 
@@ -34,7 +34,7 @@ interface GitLabViewProps {
   onNotify: (message: string, isError?: boolean) => void;
 }
 
-type GitLabSection = 'overview' | 'projects' | 'mrs' | 'issues' | 'todos' | 'snippets';
+type GitLabSection = 'wiki' | 'mrs' | 'browse';
 type MrScope = 'assigned_to_me' | 'created_by_me' | 'reviewer' | 'all';
 type ProjectSubTab = 'files' | 'commits' | 'branches' | 'pipelines';
 
@@ -51,8 +51,8 @@ async function readErrorText(res: Response): Promise<string> {
   }
 }
 
-function formatRelativeTime(iso: string): string {
-  if (!iso) return '—';
+function formatRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return '尚未更新';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
@@ -97,18 +97,33 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
   const [testResult, setTestResult] = useState<GitLabConnectionTestResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Dashboard Navigation
-  const [section, setSection] = useState<GitLabSection>('overview');
+  // Simplified 3-Tab Navigation
+  const [section, setSection] = useState<GitLabSection>('wiki');
   const [searchText, setSearchText] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 1. Overview
-  const [dashboard, setDashboard] = useState<GitLabDashboardSummary | null>(null);
-
-  // 2. Projects & Groups Workbench
+  // 1. Projects & GitLab Wiki-Doc Hub
   const [groups, setGroups] = useState<GitLabGroupSummary[]>([]);
   const [projectFilter, setProjectFilter] = useState<'all' | 'starred' | number>('all');
   const [projects, setProjects] = useState<GitLabProjectSummary[]>([]);
+  const [wikiStatus, setWikiStatus] = useState<GitLabWikiStatusResponse | null>(null);
+  const [savingSelection, setSavingSelection] = useState(false);
+  const [buildingWiki, setBuildingWiki] = useState(false);
+  const [wikiProgress, setWikiProgress] = useState<WikiBuildProgress | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; content: string } | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  // 2. Merge Requests + Detail Drawer
+  const [mrScope, setMrScope] = useState<MrScope>('all');
+  const [mrState, setMrState] = useState<'opened' | 'merged' | 'all'>('opened');
+  const [mrs, setMrs] = useState<GitLabMergeRequestSummary[]>([]);
+  const [selectedMrDetail, setSelectedMrDetail] = useState<GitLabMrDetail | null>(null);
+  const [loadingMrDetail, setLoadingMrDetail] = useState(false);
+  const [mrDrawerTab, setMrDrawerTab] = useState<'overview' | 'changes' | 'notes'>('overview');
+  const [mrNoteInput, setMrNoteInput] = useState('');
+  const [postingMrNote, setPostingMrNote] = useState(false);
+
+  // 3. Code Browser Workbench
   const [selectedProject, setSelectedProject] = useState<GitLabProjectSummary | null>(null);
   const [projectSubTab, setProjectSubTab] = useState<ProjectSubTab>('files');
   const [selectedBranch, setSelectedBranch] = useState<string>('');
@@ -121,30 +136,6 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
   const [expandedPipelineId, setExpandedPipelineId] = useState<number | null>(null);
   const [pipelineJobs, setPipelineJobs] = useState<Record<number, GitLabJobSummary[]>>({});
   const [loadingWorkbench, setLoadingWorkbench] = useState(false);
-
-  // 3. Merge Requests + Detail Drawer
-  const [mrScope, setMrScope] = useState<MrScope>('all');
-  const [mrState, setMrState] = useState<'opened' | 'merged' | 'all'>('opened');
-  const [mrs, setMrs] = useState<GitLabMergeRequestSummary[]>([]);
-  const [selectedMrDetail, setSelectedMrDetail] = useState<GitLabMrDetail | null>(null);
-  const [loadingMrDetail, setLoadingMrDetail] = useState(false);
-  const [mrDrawerTab, setMrDrawerTab] = useState<'overview' | 'changes' | 'notes'>('overview');
-  const [mrNoteInput, setMrNoteInput] = useState('');
-  const [postingMrNote, setPostingMrNote] = useState(false);
-
-  // 4. Issues
-  const [issueScope, setIssueScope] = useState<'assigned_to_me' | 'created_by_me' | 'all'>(
-    'assigned_to_me'
-  );
-  const [issueState, setIssueState] = useState<'opened' | 'closed' | 'all'>('opened');
-  const [issues, setIssues] = useState<GitLabIssueSummary[]>([]);
-
-  // 5. To-Do List
-  const [todoState, setTodoState] = useState<'pending' | 'done'>('pending');
-  const [todos, setTodos] = useState<GitLabTodoItem[]>([]);
-
-  // 6. Snippets
-  const [snippets, setSnippets] = useState<GitLabSnippetSummary[]>([]);
 
   const loadConfig = useCallback(async () => {
     try {
@@ -163,23 +154,65 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
     }
   }, []);
 
+  const loadWikiStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/wiki/gitlab/status');
+      if (!res.ok) return;
+      const st: GitLabWikiStatusResponse = await res.json();
+      setWikiStatus(st);
+      if (st.progress?.running) {
+        setBuildingWiki(true);
+        setWikiProgress(st.progress);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     void loadConfig();
-  }, [loadConfig]);
+    void loadWikiStatus();
+  }, [loadConfig, loadWikiStatus]);
 
-  const loadSectionData = useCallback(async () => {
-    if (!config?.configured) return;
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const q = searchText.trim();
-      if (section === 'overview') {
-        const res = await fetch('/api/gitlab/dashboard');
-        if (!res.ok) throw new Error(await readErrorText(res));
-        const data: GitLabDashboardSummary = await res.json();
-        setDashboard(data);
-        setGroups(data.groups);
-      } else if (section === 'projects') {
+  // Real-time Wiki progress polling while building
+  useEffect(() => {
+    if (!buildingWiki) {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/wiki/gitlab/progress');
+        if (res.ok) {
+          const prog: WikiBuildProgress = await res.json();
+          setWikiProgress(prog);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void poll();
+    pollTimerRef.current = window.setInterval(() => {
+      void poll();
+    }, 350);
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [buildingWiki]);
+
+  const loadProjectsAndGroups = useCallback(
+    async (qText?: string) => {
+      if (!config?.configured) return;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const q = (qText ?? searchText).trim();
         const params = new URLSearchParams({ perPage: '50' });
         if (q) params.set('search', q);
         if (projectFilter === 'starred') {
@@ -187,9 +220,12 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
         } else if (typeof projectFilter === 'number') {
           params.set('group_id', String(projectFilter));
         }
-        const [projRes, grpRes] = await Promise.all([
+        const [projRes, grpRes, mrRes] = await Promise.all([
           fetch(`/api/gitlab/projects?${params.toString()}`),
           groups.length === 0 ? fetch('/api/gitlab/groups') : Promise.resolve(null),
+          mrs.length === 0
+            ? fetch('/api/gitlab/merge-requests?scope=all&state=opened')
+            : Promise.resolve(null),
         ]);
         if (!projRes.ok) throw new Error(await readErrorText(projRes));
         const list: GitLabProjectSummary[] = await projRes.json();
@@ -197,129 +233,302 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
         if (grpRes && grpRes.ok) {
           setGroups(await grpRes.json());
         }
+        if (mrRes && mrRes.ok) {
+          setMrs(await mrRes.json());
+        }
         setSelectedProject((prev) => {
           if (prev && list.some((p) => p.id === prev.id)) return prev;
           return list.length > 0 ? list[0] : null;
         });
-      } else if (section === 'mrs') {
-        const params = new URLSearchParams({ scope: mrScope, state: mrState });
-        if (q) params.set('search', q);
-        const res = await fetch(`/api/gitlab/merge-requests?${params.toString()}`);
-        if (!res.ok) throw new Error(await readErrorText(res));
-        setMrs(await res.json());
-      } else if (section === 'issues') {
-        const params = new URLSearchParams({ scope: issueScope, state: issueState });
-        if (q) params.set('search', q);
-        const res = await fetch(`/api/gitlab/issues?${params.toString()}`);
-        if (!res.ok) throw new Error(await readErrorText(res));
-        setIssues(await res.json());
-      } else if (section === 'todos') {
-        const res = await fetch(`/api/gitlab/todos?state=${todoState}`);
-        if (!res.ok) throw new Error(await readErrorText(res));
-        setTodos(await res.json());
-      } else if (section === 'snippets') {
-        const res = await fetch('/api/gitlab/snippets');
-        if (!res.ok) throw new Error(await readErrorText(res));
-        setSnippets(await res.json());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '載入失敗';
+        setLoadError(msg);
+        onNotify(`載入 GitLab 專案失敗：${msg}`, true);
+      } finally {
+        setLoading(false);
       }
+    },
+    [config?.configured, searchText, projectFilter, groups.length, mrs.length, onNotify]
+  );
+
+  const loadMrs = useCallback(async () => {
+    if (!config?.configured) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const params = new URLSearchParams({ scope: mrScope, state: mrState });
+      if (searchText.trim()) params.set('search', searchText.trim());
+      const res = await fetch(`/api/gitlab/merge-requests?${params.toString()}`);
+      if (!res.ok) throw new Error(await readErrorText(res));
+      setMrs(await res.json());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '載入失敗';
+      const msg = err instanceof Error ? err.message : '載入 MR 失敗';
       setLoadError(msg);
-      onNotify(`載入 GitLab 資料失敗：${msg}`, true);
+      onNotify(`載入 MR 失敗：${msg}`, true);
     } finally {
       setLoading(false);
     }
-  }, [
-    config?.configured,
-    section,
-    searchText,
-    projectFilter,
-    groups.length,
-    mrScope,
-    mrState,
-    issueScope,
-    issueState,
-    todoState,
-    onNotify,
-  ]);
+  }, [config?.configured, mrScope, mrState, searchText, onNotify]);
 
   useEffect(() => {
-    void loadSectionData();
-  }, [loadSectionData]);
+    if (!config?.configured) return;
+    if (section === 'mrs') {
+      void loadMrs();
+    } else {
+      void loadProjectsAndGroups();
+    }
+  }, [config?.configured, section, projectFilter, mrScope, mrState]);
 
-  // Reset project workbench state when selecting a different project
+  // Code browser workbench loader
+  const loadWorkbench = useCallback(
+    async (proj: GitLabProjectSummary, sub: ProjectSubTab, refBranch: string, pathStr: string) => {
+      setLoadingWorkbench(true);
+      try {
+        const refParam = refBranch ? `&ref=${encodeURIComponent(refBranch)}` : '';
+        if (sub === 'files') {
+          const pathParam = pathStr ? `&path=${encodeURIComponent(pathStr)}` : '';
+          const [treeRes, brRes] = await Promise.all([
+            fetch(`/api/gitlab/projects/${proj.id}/tree?perPage=100${refParam}${pathParam}`),
+            branches.length === 0
+              ? fetch(`/api/gitlab/projects/${proj.id}/branches`)
+              : Promise.resolve(null),
+          ]);
+          if (treeRes.ok) setTreeEntries(await treeRes.json());
+          if (brRes && brRes.ok) setBranches(await brRes.json());
+        } else if (sub === 'commits') {
+          const res = await fetch(`/api/gitlab/projects/${proj.id}/commits?perPage=30${refParam}`);
+          if (res.ok) setCommits(await res.json());
+        } else if (sub === 'branches') {
+          const res = await fetch(`/api/gitlab/projects/${proj.id}/branches`);
+          if (res.ok) setBranches(await res.json());
+        } else if (sub === 'pipelines') {
+          const res = await fetch(`/api/gitlab/projects/${proj.id}/pipelines?perPage=20`);
+          if (res.ok) setPipelines(await res.json());
+        }
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : '載入專案內容失敗', true);
+      } finally {
+        setLoadingWorkbench(false);
+      }
+    },
+    [branches.length, onNotify]
+  );
+
   useEffect(() => {
-    if (!selectedProject) return;
-    setSelectedBranch(selectedProject.defaultBranch || 'main');
-    setTreePath('');
-    setBlobPreview(null);
-    setExpandedPipelineId(null);
-    setPipelineJobs({});
-  }, [selectedProject]);
+    if (section !== 'browse' || !selectedProject) return;
+    const branchToUse = selectedBranch || selectedProject.defaultBranch || 'main';
+    void loadWorkbench(selectedProject, projectSubTab, branchToUse, treePath);
+  }, [section, selectedProject, projectSubTab, selectedBranch, treePath, loadWorkbench]);
 
-  // Load project workbench tab data
-  const loadProjectWorkbench = useCallback(async () => {
-    if (section !== 'projects' || !selectedProject || !config?.configured) return;
-    const refParam = selectedBranch || selectedProject.defaultBranch || 'main';
-    setLoadingWorkbench(true);
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    setTestResult(null);
     try {
-      if (projectSubTab === 'files') {
-        const params = new URLSearchParams({ ref: refParam });
-        if (treePath) params.set('path', treePath);
-        const [treeRes, brRes] = await Promise.all([
-          fetch(`/api/gitlab/projects/${selectedProject.id}/tree?${params.toString()}`),
-          branches.length === 0
-            ? fetch(`/api/gitlab/projects/${selectedProject.id}/branches`)
-            : Promise.resolve(null),
-        ]);
-        if (treeRes.ok) setTreeEntries(await treeRes.json());
-        if (brRes && brRes.ok) setBranches(await brRes.json());
-      } else if (projectSubTab === 'commits') {
-        const res = await fetch(
-          `/api/gitlab/projects/${selectedProject.id}/commits?ref=${encodeURIComponent(refParam)}&perPage=25`
-        );
-        if (res.ok) setCommits(await res.json());
-      } else if (projectSubTab === 'branches') {
-        const res = await fetch(`/api/gitlab/projects/${selectedProject.id}/branches`);
-        if (res.ok) setBranches(await res.json());
-      } else if (projectSubTab === 'pipelines') {
-        const res = await fetch(`/api/gitlab/projects/${selectedProject.id}/pipelines?perPage=20`);
-        if (res.ok) setPipelines(await res.json());
+      const res = await fetch('/api/gitlab/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: baseUrlInput.trim() || DEFAULT_GITLAB_URL,
+          token: tokenInput.trim() || null,
+          clearToken: false,
+          ignoreTlsErrors: ignoreTls,
+          defaultGroup: defaultGroupInput.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorText(res));
+      const updated: GitLabConfigPublic = await res.json();
+      setConfig(updated);
+      setTokenInput('');
+      onNotify('已儲存 GitLab 連線設定');
+      if (updated.configured) {
+        setSettingsOpen(false);
+        void loadProjectsAndGroups();
       }
     } catch (err) {
-      onNotify(err instanceof Error ? `載入專案內容失敗：${err.message}` : '載入失敗', true);
+      onNotify(err instanceof Error ? err.message : '儲存 GitLab 設定失敗', true);
     } finally {
-      setLoadingWorkbench(false);
+      setSavingConfig(false);
     }
-  }, [section, selectedProject, config?.configured, projectSubTab, selectedBranch, treePath, branches.length, onNotify]);
+  };
 
-  useEffect(() => {
-    setBranches([]);
-  }, [selectedProject?.id]);
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/gitlab/test', { method: 'POST' });
+      const data: GitLabConnectionTestResult = await res.json();
+      setTestResult(data);
+      onNotify(data.message, !data.ok);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '連線測試失敗', true);
+    } finally {
+      setTestingConn(false);
+    }
+  };
 
-  useEffect(() => {
-    void loadProjectWorkbench();
-  }, [loadProjectWorkbench]);
+  // Toggle project in Wiki-Doc selection (persisted to .nina-sui/wiki/manifest.json)
+  const selectedIds = useMemo(
+    () => new Set((wikiStatus?.selectedProjects ?? []).map((p) => p.id)),
+    [wikiStatus?.selectedProjects]
+  );
 
-  const handleOpenBlob = async (entry: GitLabTreeEntry) => {
+  const generatedDocMap = useMemo(() => {
+    const m = new Map<number, GitLabWikiStatusResponse['generatedDocs'][number]>();
+    for (const d of wikiStatus?.generatedDocs ?? []) {
+      m.set(d.id, d);
+    }
+    return m;
+  }, [wikiStatus?.generatedDocs]);
+
+  const saveSelectionList = async (nextList: GitLabWikiSelectedProject[]) => {
+    setSavingSelection(true);
+    try {
+      const res = await fetch('/api/wiki/gitlab/selection', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projects: nextList }),
+      });
+      if (!res.ok) throw new Error(await readErrorText(res));
+      const updated: GitLabWikiStatusResponse = await res.json();
+      setWikiStatus(updated);
+    } catch (err) {
+      onNotify(err instanceof Error ? `更新 Wiki 專案清單失敗：${err.message}` : '更新清單失敗', true);
+    } finally {
+      setSavingSelection(false);
+    }
+  };
+
+  const toggleProjectForWiki = (proj: GitLabProjectSummary) => {
+    const current = wikiStatus?.selectedProjects ?? [];
+    const exists = current.some((p) => p.id === proj.id);
+    const next = exists
+      ? current.filter((p) => p.id !== proj.id)
+      : [
+          ...current,
+          {
+            id: proj.id,
+            name: proj.name,
+            pathWithNamespace: proj.pathWithNamespace,
+            description: proj.description,
+            defaultBranch: proj.defaultBranch,
+            webUrl: proj.webUrl,
+          },
+        ];
+    void saveSelectionList(next);
+  };
+
+  const removeSelectedProject = (projId: number) => {
+    const next = (wikiStatus?.selectedProjects ?? []).filter((p) => p.id !== projId);
+    void saveSelectionList(next);
+  };
+
+  // Single Manual Action Button: 「立即更新Wiki」 with real-time progress bar
+  const handleBuildWikiNow = async () => {
+    if (buildingWiki) return;
+    if ((wikiStatus?.selectedProjects.length ?? 0) === 0) {
+      onNotify('請先在下方搜尋並勾選至少 1 個「納入 Wiki」的專案', true);
+      return;
+    }
+    setBuildingWiki(true);
+    setWikiProgress({
+      domain: 'gitlab',
+      running: true,
+      percent: 6,
+      stage: '啟動掃描已選取的 GitLab 專案…',
+      currentItem: '',
+      completedCount: 0,
+      totalCount: wikiStatus?.selectedProjects.length ?? 1,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      elapsedSecs: 0,
+      message: null,
+      error: null,
+    });
+    try {
+      const res = await fetch('/api/wiki/gitlab/build', { method: 'POST' });
+      if (!res.ok) throw new Error(await readErrorText(res));
+      const updated: GitLabWikiStatusResponse = await res.json();
+      setWikiStatus(updated);
+      setWikiProgress(updated.progress);
+      onNotify(
+        updated.progress.message ||
+          `已完成更新 ${updated.generatedDocs.length} 個專案的 GitLab Wiki-Doc`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? `更新 Wiki 失敗：${err.message}` : '更新 Wiki 失敗', true);
+    } finally {
+      setBuildingWiki(false);
+    }
+  };
+
+  const handleOpenDocPreview = async (slug: string, title: string) => {
+    try {
+      const res = await fetch(`/api/wiki/gitlab/doc/${encodeURIComponent(slug)}`);
+      if (!res.ok) throw new Error(await readErrorText(res));
+      const payload = (await res.json()) as { content: string };
+      setPreviewDoc({ title, content: payload.content });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '讀取 Wiki 預覽失敗', true);
+    }
+  };
+
+  const openMrDetail = async (mr: GitLabMergeRequestSummary) => {
+    setLoadingMrDetail(true);
+    setMrDrawerTab('overview');
+    try {
+      const res = await fetch(`/api/gitlab/projects/${mr.projectId}/merge-requests/${mr.iid}`);
+      if (!res.ok) throw new Error(await readErrorText(res));
+      setSelectedMrDetail(await res.json());
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '讀取 MR 詳情失敗', true);
+    } finally {
+      setLoadingMrDetail(false);
+    }
+  };
+
+  const handlePostMrNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMrDetail || !mrNoteInput.trim() || postingMrNote) return;
+    setPostingMrNote(true);
+    try {
+      const { projectId, iid } = selectedMrDetail.summary;
+      const res = await fetch(`/api/gitlab/projects/${projectId}/merge-requests/${iid}/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: mrNoteInput.trim() }),
+      });
+      if (!res.ok) throw new Error(await readErrorText(res));
+      setMrNoteInput('');
+      await openMrDetail(selectedMrDetail.summary);
+      onNotify('已送出 MR 留言');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '送出留言失敗', true);
+    } finally {
+      setPostingMrNote(false);
+    }
+  };
+
+  const openBlobFile = async (entry: GitLabTreeEntry) => {
     if (!selectedProject) return;
     if (entry.entryType === 'tree') {
       setTreePath(entry.path);
       setBlobPreview(null);
       return;
     }
-    const refParam = selectedBranch || selectedProject.defaultBranch || 'main';
     try {
-      const params = new URLSearchParams({ path: entry.path, ref: refParam });
-      const res = await fetch(`/api/gitlab/projects/${selectedProject.id}/blob?${params.toString()}`);
+      const refBranch = selectedBranch || selectedProject.defaultBranch || 'main';
+      const res = await fetch(
+        `/api/gitlab/projects/${selectedProject.id}/blob?path=${encodeURIComponent(entry.path)}&ref=${encodeURIComponent(refBranch)}`
+      );
       if (!res.ok) throw new Error(await readErrorText(res));
       setBlobPreview(await res.json());
     } catch (err) {
-      onNotify(err instanceof Error ? `預覽檔案失敗：${err.message}` : '預覽失敗', true);
+      onNotify(err instanceof Error ? err.message : '讀取檔案失敗', true);
     }
   };
 
-  const handleTogglePipelineJobs = async (pipelineId: number) => {
+  const togglePipelineJobs = async (pipelineId: number) => {
     if (!selectedProject) return;
     if (expandedPipelineId === pipelineId) {
       setExpandedPipelineId(null);
@@ -331,1282 +540,819 @@ export const GitLabView: React.FC<GitLabViewProps> = ({ onNotify }) => {
       const res = await fetch(
         `/api/gitlab/projects/${selectedProject.id}/pipelines/${pipelineId}/jobs`
       );
-      if (!res.ok) throw new Error(await readErrorText(res));
-      const jobs: GitLabJobSummary[] = await res.json();
-      setPipelineJobs((prev) => ({ ...prev, [pipelineId]: jobs }));
-    } catch (err) {
-      onNotify(err instanceof Error ? `讀取 Jobs 失敗：${err.message}` : '讀取失敗', true);
-    }
-  };
-
-  const handleOpenMrDetail = async (mr: GitLabMergeRequestSummary) => {
-    setLoadingMrDetail(true);
-    setMrDrawerTab('overview');
-    setMrNoteInput('');
-    try {
-      const res = await fetch(`/api/gitlab/projects/${mr.projectId}/merge-requests/${mr.iid}`);
-      if (!res.ok) throw new Error(await readErrorText(res));
-      setSelectedMrDetail(await res.json());
-    } catch (err) {
-      onNotify(err instanceof Error ? `讀取 MR 詳情失敗：${err.message}` : '讀取失敗', true);
-    } finally {
-      setLoadingMrDetail(false);
-    }
-  };
-
-  const handlePostMrNote = async () => {
-    if (!selectedMrDetail || !mrNoteInput.trim() || postingMrNote) return;
-    setPostingMrNote(true);
-    try {
-      const { projectId, iid } = selectedMrDetail.summary;
-      const res = await fetch(`/api/gitlab/projects/${projectId}/merge-requests/${iid}/notes`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: mrNoteInput.trim() }),
-      });
-      if (!res.ok) throw new Error(await readErrorText(res));
-      const note = await res.json();
-      setSelectedMrDetail((prev) =>
-        prev ? { ...prev, notes: [...prev.notes, note] } : prev
-      );
-      setMrNoteInput('');
-      onNotify('已送出 MR 討論留言');
-    } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? `送出留言失敗（若 PAT 僅為 read_api 請改發含 api 權限之 PAT）：${err.message}`
-          : '送出留言失敗',
-        true
-      );
-    } finally {
-      setPostingMrNote(false);
-    }
-  };
-
-  const handleMarkTodoDone = async (todoId: number) => {
-    try {
-      const res = await fetch(`/api/gitlab/todos/${todoId}/done`, { method: 'POST' });
-      if (!res.ok) throw new Error(await readErrorText(res));
-      setTodos((prev) => prev.filter((t) => t.id !== todoId));
-      setDashboard((prev) =>
-        prev
-          ? {
-              ...prev,
-              pendingTodosCount: Math.max(0, prev.pendingTodosCount - 1),
-              todos: prev.todos.filter((t) => t.id !== todoId),
-            }
-          : prev
-      );
-      onNotify('已標記 To-Do 為完成');
-    } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? `無法標記完成（PAT 需具備 api 權限）：${err.message}`
-          : '操作失敗',
-        true
-      );
-    }
-  };
-
-  // Settings handlers
-  const saveConfigInternal = async (): Promise<GitLabConfigPublic | null> => {
-    const res = await fetch('/api/gitlab/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: baseUrlInput.trim() || DEFAULT_GITLAB_URL,
-        token: tokenInput.trim() || null,
-        clearToken: false,
-        ignoreTlsErrors: ignoreTls,
-        defaultGroup: defaultGroupInput.trim(),
-      }),
-    });
-    if (!res.ok) throw new Error(await readErrorText(res));
-    const updated: GitLabConfigPublic = await res.json();
-    setConfig(updated);
-    setBaseUrlInput(updated.baseUrl || DEFAULT_GITLAB_URL);
-    setTokenInput('');
-    return updated;
-  };
-
-  const runTestInternal = async (): Promise<GitLabConnectionTestResult> => {
-    const res = await fetch('/api/gitlab/test', { method: 'POST' });
-    const data: GitLabConnectionTestResult = await res.json();
-    setTestResult(data);
-    return data;
-  };
-
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingConfig(true);
-    setTestResult(null);
-    setLoadError(null);
-    try {
-      const updated = await saveConfigInternal();
-      if (updated?.configured) {
-        const tested = await runTestInternal();
-        onNotify(tested.message, !tested.ok);
-        if (tested.ok) setSettingsOpen(false);
-      } else {
-        onNotify('已儲存設定，請再填入 glpat-... Personal Access Token', true);
+      if (res.ok) {
+        const jobs: GitLabJobSummary[] = await res.json();
+        setPipelineJobs((prev) => ({ ...prev, [pipelineId]: jobs }));
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '儲存失敗';
-      setTestResult({ ok: false, username: null, name: null, email: null, message: msg });
-      onNotify(msg, true);
-    } finally {
-      setSavingConfig(false);
+    } catch {
+      // ignore
     }
   };
 
-  const handleTestConnection = async () => {
-    setTestingConn(true);
-    setTestResult(null);
-    try {
-      if (
-        tokenInput.trim() ||
-        baseUrlInput.trim() !== (config?.baseUrl || '') ||
-        ignoreTls !== (config?.ignoreTlsErrors ?? true)
-      ) {
-        await saveConfigInternal();
-      }
-      const data = await runTestInternal();
-      onNotify(data.message, !data.ok);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '測試失敗';
-      setTestResult({ ok: false, username: null, name: null, email: null, message: msg });
-      onNotify(`測試連線失敗：${msg}`, true);
-    } finally {
-      setTestingConn(false);
-    }
-  };
-
-  const pathBreadcrumbs = treePath ? treePath.split('/').filter(Boolean) : [];
+  const selectedCount = wikiStatus?.selectedProjects.length ?? 0;
+  const generatedCount = wikiStatus?.generatedDocs.length ?? 0;
 
   return (
-    <div className="gitlab-stage">
-      {/* Top Toolbar */}
-      <div className="gitlab-topbar">
-        <div className="gitlab-topbar-left">
-          <div className="gitlab-brand">
-            <IconGitLab size={18} />
-            <h2>GitLab Dashboard</h2>
-            {config?.configured && (
-              <span className="gitlab-host-pill">{config.baseUrl.replace(/^https?:\/\//, '')}</span>
-            )}
-          </div>
-
-          <div className="gitlab-subtabs" role="tablist">
-            {(
-              [
-                ['overview', '總覽'],
-                ['projects', '專案與群組'],
-                ['mrs', 'Merge Requests'],
-                ['issues', 'Issues'],
-                ['todos', `To-Do${dashboard?.pendingTodosCount ? ` (${dashboard.pendingTodosCount})` : ''}`],
-                ['snippets', 'Snippets'],
-              ] as Array<[GitLabSection, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={section === key}
-                className={`gitlab-subtab ${section === key ? 'active' : ''}`}
-                onClick={() => setSection(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="gitlab-topbar-right">
-          {section !== 'overview' && section !== 'todos' && section !== 'snippets' && (
-            <div className="gitlab-search-wrap">
-              <IconSearch size={13} />
-              <input
-                type="search"
-                className="ui-input sm"
-                placeholder="篩選標題或專案..."
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-              />
-            </div>
-          )}
-          <button
-            type="button"
-            className="btn-secondary btn-sm"
-            onClick={() => void loadSectionData()}
-            disabled={loading || !config?.configured}
-          >
-            <IconRefresh size={12} />
-            {loading ? '載入中...' : '重新整理'}
-          </button>
-          <button
-            type="button"
-            className={`btn-sm ${settingsOpen ? 'btn-primary' : 'btn-ghost'}`}
-            onClick={() => setSettingsOpen((v) => !v)}
-          >
-            <IconSettings size={13} />
-            連線設定
-          </button>
-        </div>
-      </div>
-
-      {/* Settings Drawer */}
-      {settingsOpen && (
-        <form className="gitlab-settings-card" onSubmit={handleSaveConfig}>
-          <div className="gitlab-settings-head">
-            <strong>公司自架 GitLab 連線參數</strong>
-            <span className="gitlab-settings-hint">
-              PAT 僅保存在本機 <code>.nina-sui/gitlab_config.json</code>，絕不上傳至 Google Drive
+    <div className="gl-stage gl-clean-shell">
+      <div className="gl-container">
+        {/* Clean, Spacious Header */}
+        <header className="gl-clean-header">
+          <div className="gl-clean-brand">
+            <span className="gl-clean-icon">
+              <IconGitLab size={20} />
             </span>
+            <div>
+              <div className="gl-clean-title-row">
+                <h1>GitLab 專案與 Wiki 知識庫</h1>
+                <span className={`gl-conn-pill ${config?.configured ? 'is-ok' : 'is-off'}`}>
+                  <span className={`status-dot ${config?.configured ? 'done' : 'idle'}`} />
+                  {config?.configured
+                    ? config.baseUrl.replace(/^https?:\/\//, '')
+                    : '尚未連線 GitLab'}
+                </span>
+              </div>
+              <p className="gl-clean-sub">
+                挑選與 Jira 開發對應的專案產生專屬 Wiki-Doc，供 Jira「詢問 Gemini」依專案架構拆解任務；雲端備份請統一使用右上方 Drive 按鈕。
+              </p>
+            </div>
           </div>
 
-          <div className="gitlab-settings-grid">
-            <label className="gitlab-field">
-              <span>GitLab 伺服器網址</span>
-              <input
-                type="url"
-                className="ui-input sm"
-                placeholder={DEFAULT_GITLAB_URL}
-                value={baseUrlInput}
-                onChange={(e) => setBaseUrlInput(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="gitlab-field">
-              <span>
-                Personal Access Token（PAT，<code>read_api</code> 可完整瀏覽；<code>api</code> 可留言與標記 To-Do）
-                {config?.hasToken && (
-                  <small className="gitlab-masked-hint"> 目前：{config.maskedToken}</small>
-                )}
-              </span>
-              <input
-                type="password"
-                className="ui-input sm"
-                placeholder={config?.hasToken ? '留空則沿用既有 PAT' : 'glpat-xxxxxxxxxxxx'}
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-              />
-            </label>
-
-            <label className="gitlab-field">
-              <span>預設 Group 篩選（選填）</span>
-              <input
-                type="text"
-                className="ui-input sm"
-                placeholder="例如：ieinbuis 或留空顯示全部"
-                value={defaultGroupInput}
-                onChange={(e) => setDefaultGroupInput(e.target.value)}
-              />
-            </label>
-
-            <label className="gitlab-checkbox-field">
-              <input
-                type="checkbox"
-                checked={ignoreTls}
-                onChange={(e) => setIgnoreTls(e.target.checked)}
-              />
-              <span>允許內網自簽 TLS 憑證（ignoreTlsErrors）</span>
-            </label>
-          </div>
-
-          <div className="gitlab-settings-actions">
-            <button type="submit" className="btn-primary btn-sm" disabled={savingConfig || testingConn}>
-              <IconSave size={12} />
-              {savingConfig ? '儲存並驗證中...' : '儲存並驗證連線'}
-            </button>
+          <div className="gl-clean-actions">
+            {/* 唯一手動 Wiki 按鈕 */}
             <button
               type="button"
-              className="btn-secondary btn-sm"
-              onClick={handleTestConnection}
-              disabled={testingConn || savingConfig || (!config?.hasToken && !tokenInput.trim())}
+              className="btn-primary btn-sm"
+              onClick={handleBuildWikiNow}
+              disabled={buildingWiki || !config?.configured || selectedCount === 0}
+              title="手動掃描已勾選的 GitLab 專案並更新本機 GitLab Wiki-Doc"
             >
-              <IconCheck size={12} />
-              {testingConn ? '測試中...' : '測試連線'}
+              <IconSparkle size={13} />
+              {buildingWiki
+                ? `更新 Wiki 中 ${wikiProgress?.percent ?? 0}%`
+                : '立即更新Wiki'}
             </button>
-            {testResult && (
-              <span className={`gitlab-test-msg ${testResult.ok ? 'is-ok' : 'is-err'}`}>
-                {testResult.message}
-              </span>
-            )}
+
+            <button
+              type="button"
+              className={`btn-secondary btn-sm ${settingsOpen ? 'active' : ''}`}
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <IconSettings size={13} />
+              連線設定
+            </button>
+
+            <button
+              type="button"
+              className="btn-icon sm"
+              onClick={() => (section === 'mrs' ? void loadMrs() : void loadProjectsAndGroups())}
+              disabled={loading || !config?.configured}
+              title="重新整理 GitLab 清單"
+            >
+              <IconRefresh size={14} />
+            </button>
           </div>
-        </form>
-      )}
+        </header>
 
-      {loadError && !settingsOpen && (
-        <div
-          className="set-alert err"
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}
-        >
-          <span>GitLab 連線錯誤：{loadError}</span>
-          <button type="button" className="btn-secondary btn-sm" onClick={() => setSettingsOpen(true)}>
-            開啟連線設定
-          </button>
-        </div>
-      )}
-
-      {!config?.configured ? (
-        <div className="gitlab-empty-state">
-          <IconGitLab size={32} />
-          <h3>尚未連接公司自架 GitLab</h3>
-          <p>請在上方填入 GitLab 伺服器網址與 Personal Access Token，儲存後即可開啟完整 GitLab Dashboard。</p>
-        </div>
-      ) : section === 'overview' ? (
-        /* ── Section 1: Overview Dashboard ───────────────────────── */
-        <section className="gitlab-panel">
-          <div className="gitlab-kpi-grid">
-            <button type="button" className="gitlab-kpi-card" onClick={() => setSection('mrs')}>
-              <span className="gitlab-kpi-label">開啟中 Merge Requests</span>
-              <strong className="gitlab-kpi-value">{dashboard?.openMrsCount ?? '—'}</strong>
-            </button>
-            <button type="button" className="gitlab-kpi-card" onClick={() => setSection('todos')}>
-              <span className="gitlab-kpi-label">待處理 To-Do</span>
-              <strong className="gitlab-kpi-value">{dashboard?.pendingTodosCount ?? '—'}</strong>
-            </button>
-            <button type="button" className="gitlab-kpi-card" onClick={() => setSection('issues')}>
-              <span className="gitlab-kpi-label">指派給我的 Issues</span>
-              <strong className="gitlab-kpi-value">{dashboard?.openIssuesCount ?? '—'}</strong>
-            </button>
-            <button type="button" className="gitlab-kpi-card" onClick={() => setSection('projects')}>
-              <span className="gitlab-kpi-label">專案 / 群組</span>
-              <strong className="gitlab-kpi-value">
-                {dashboard ? `${dashboard.projectsCount} / ${dashboard.groupsCount}` : '—'}
+        {/* Live Progress Bar for 「立即更新Wiki」 */}
+        {buildingWiki && wikiProgress && (
+          <div className="nina-live-progress-card" role="status" aria-live="polite">
+            <div className="nina-live-progress-head">
+              <strong>
+                {wikiProgress.stage || '正在更新 GitLab Wiki-Doc…'}
+                {wikiProgress.currentItem ? ` · ${wikiProgress.currentItem}` : ''}
               </strong>
-            </button>
-          </div>
-
-          <div className="gitlab-overview-grid">
-            <div className="gitlab-overview-col">
-              <div className="gitlab-box-head">
-                <h3>待處理 To-Do（{dashboard?.todos.length ?? 0}）</h3>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => setSection('todos')}>
-                  全部
-                </button>
-              </div>
-              {!dashboard || dashboard.todos.length === 0 ? (
-                <div className="gitlab-empty-inline">
-                  {loading ? '載入中...' : '目前沒有待處理 To-Do'}
-                </div>
-              ) : (
-                <div className="gitlab-compact-list">
-                  {dashboard.todos.slice(0, 6).map((td) => (
-                    <div key={td.id} className="gitlab-compact-row">
-                      <div className="gitlab-compact-main">
-                        <div className="gitlab-card-top">
-                          <span className="gitlab-badge">{td.actionName}</span>
-                          <span className="gitlab-key">{td.projectName}</span>
-                        </div>
-                        <a
-                          href={td.targetUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gitlab-compact-title"
-                        >
-                          {td.targetTitle || td.body}
-                        </a>
-                        <div className="gitlab-card-meta">
-                          <span>{td.authorName}</span>
-                          <span>{formatRelativeTime(td.createdAt)}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn-ghost btn-sm"
-                        onClick={() => void handleMarkTodoDone(td.id)}
-                        title="標記為完成"
-                      >
-                        <IconCheck size={12} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="gitlab-box-head" style={{ marginTop: 14 }}>
-                <h3>近期 Merge Requests（{dashboard?.recentMrs.length ?? 0}）</h3>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => setSection('mrs')}>
-                  全部
-                </button>
-              </div>
-              {!dashboard || dashboard.recentMrs.length === 0 ? (
-                <div className="gitlab-empty-inline">目前沒有開啟中的 Merge Requests</div>
-              ) : (
-                <div className="gitlab-compact-list">
-                  {dashboard.recentMrs.slice(0, 5).map((mr) => (
-                    <div
-                      key={`${mr.projectId}-${mr.iid}`}
-                      className="gitlab-compact-row is-clickable"
-                      onClick={() => void handleOpenMrDetail(mr)}
-                    >
-                      <div className="gitlab-compact-main">
-                        <div className="gitlab-card-top">
-                          <span className="gitlab-key">
-                            {mr.projectName}!{mr.iid}
-                          </span>
-                          {mr.pipelineStatus && (
-                            <span className={`gitlab-badge ${pipelineBadgeClass(mr.pipelineStatus)}`}>
-                              CI: {mr.pipelineStatus}
-                            </span>
-                          )}
-                        </div>
-                        <span className="gitlab-compact-title">{mr.title}</span>
-                        <div className="gitlab-card-meta">
-                          <span>
-                            <code>{mr.sourceBranch}</code> → <code>{mr.targetBranch}</code>
-                          </span>
-                          <span>{formatRelativeTime(mr.updatedAt)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <span className="mono">
+                {wikiProgress.percent}% · {wikiProgress.completedCount}/{wikiProgress.totalCount}{' '}
+                專案（已耗時 {wikiProgress.elapsedSecs}s）
+              </span>
             </div>
-
-            <div className="gitlab-overview-col">
-              <div className="gitlab-box-head">
-                <h3>近期活動時間軸 (Activity Events)</h3>
-              </div>
-              {!dashboard || dashboard.events.length === 0 ? (
-                <div className="gitlab-empty-inline">
-                  {loading ? '載入活動紀錄中...' : '尚無近期活動紀錄'}
-                </div>
-              ) : (
-                <div className="gitlab-timeline">
-                  {dashboard.events.slice(0, 14).map((ev) => (
-                    <div key={ev.id} className="gitlab-timeline-row">
-                      <div className="gitlab-timeline-dot" />
-                      <div className="gitlab-timeline-body">
-                        <div className="gitlab-timeline-head">
-                          <strong>{ev.authorName || '你'}</strong>
-                          <span className="gitlab-badge">{ev.actionName}</span>
-                          {ev.pushRef && <code className="gitlab-key">{ev.pushRef}</code>}
-                          <span className="gitlab-timeline-time">
-                            {formatRelativeTime(ev.createdAt)}
-                          </span>
-                        </div>
-                        {(ev.targetTitle || ev.pushCommitTitle) && (
-                          <div className="gitlab-timeline-text">
-                            {ev.pushCommitTitle || ev.targetTitle}
-                            {ev.pushCommitCount && ev.pushCommitCount > 1
-                              ? `（共 ${ev.pushCommitCount} 筆 commits）`
-                              : ''}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+            <div className="nina-live-progress-track">
+              <div
+                className="nina-live-progress-fill"
+                style={{ width: `${Math.max(6, wikiProgress.percent)}%` }}
+              />
             </div>
           </div>
-        </section>
-      ) : section === 'projects' ? (
-        /* ── Section 2: Projects & Groups + 4-Tab Workbench ─────── */
-        <section className="gitlab-panel">
-          <div className="gitlab-filter-bar">
-            <div className="gitlab-pill-group">
+        )}
+
+        {/* Settings Drawer */}
+        {settingsOpen && (
+          <form className="gl-settings-card" onSubmit={handleSaveConfig}>
+            <div className="gl-settings-head">
+              <strong>公司自架 GitLab 連線設定</strong>
+              <span>PAT 僅加密留存本機，絕不寫入 Wiki-Doc 或上傳 Google Drive</span>
+            </div>
+            <div className="gl-settings-grid">
+              <div className="gl-field">
+                <label>GitLab 伺服器網址</label>
+                <input
+                  type="url"
+                  className="ui-input sm"
+                  value={baseUrlInput}
+                  onChange={(e) => setBaseUrlInput(e.target.value)}
+                  placeholder={DEFAULT_GITLAB_URL}
+                  required
+                />
+              </div>
+              <div className="gl-field">
+                <label>
+                  Personal Access Token（{config?.hasToken ? `已儲存 ${config.maskedToken}` : '尚未設定'}）
+                </label>
+                <input
+                  type="password"
+                  className="ui-input sm mono"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  placeholder={config?.hasToken ? '留空維持原 Token，或輸入新 PAT' : 'glpat-...'}
+                />
+              </div>
+              <div className="gl-field">
+                <label>預設群組篩選（選填）</label>
+                <input
+                  type="text"
+                  className="ui-input sm"
+                  value={defaultGroupInput}
+                  onChange={(e) => setDefaultGroupInput(e.target.value)}
+                  placeholder="例：ieisw"
+                />
+              </div>
+              <div className="gl-field gl-field-check">
+                <label className="gl-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={ignoreTls}
+                    onChange={(e) => setIgnoreTls(e.target.checked)}
+                  />
+                  <span>略過公司內網自簽 TLS 憑證檢查</span>
+                </label>
+              </div>
+            </div>
+            <div className="gl-settings-foot">
               <button
                 type="button"
-                className={`gitlab-filter-pill ${projectFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setProjectFilter('all')}
+                className="btn-secondary btn-sm"
+                onClick={handleTestConnection}
+                disabled={testingConn || !config?.configured}
               >
-                全部專案
+                {testingConn ? '測試連線中…' : '測試連線'}
               </button>
-              <button
-                type="button"
-                className={`gitlab-filter-pill ${projectFilter === 'starred' ? 'active' : ''}`}
-                onClick={() => setProjectFilter('starred')}
-              >
-                Starred
+              <button type="submit" className="btn-primary btn-sm" disabled={savingConfig}>
+                <IconSave size={12} />
+                {savingConfig ? '儲存中…' : '儲存設定'}
               </button>
-              {groups.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`gitlab-filter-pill ${projectFilter === g.id ? 'active' : ''}`}
-                  onClick={() => setProjectFilter(g.id)}
-                >
-                  Group: {g.fullPath}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="gitlab-projects-split">
-            <div className="gitlab-projects-col">
-              <h3 className="gitlab-col-title">專案清單（{projects.length}）</h3>
-              {projects.length === 0 ? (
-                <div className="gitlab-empty-inline">
-                  {loading ? '正在載入專案...' : '找不到符合條件的專案'}
-                </div>
-              ) : (
-                <div className="gitlab-project-list">
-                  {projects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`gitlab-project-item ${selectedProject?.id === p.id ? 'active' : ''}`}
-                      onClick={() => setSelectedProject(p)}
-                    >
-                      <div className="gitlab-project-item-head">
-                        <strong>{p.pathWithNamespace}</strong>
-                        <span className="gitlab-project-branch">{p.defaultBranch}</span>
-                      </div>
-                      {p.description && <p className="gitlab-project-desc">{p.description}</p>}
-                      <div className="gitlab-project-meta">
-                        <span>活躍：{formatRelativeTime(p.lastActivityAt)}</span>
-                        <span>Issues：{p.openIssuesCount}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+              {testResult && (
+                <span className={`gl-test-msg ${testResult.ok ? 'ok' : 'err'}`}>
+                  {testResult.ok ? '✓ ' : '✕ '}
+                  {testResult.message}
+                </span>
               )}
             </div>
+          </form>
+        )}
 
-            <div className="gitlab-pipelines-col">
-              <div className="gitlab-pipelines-head">
-                <div className="gitlab-pipelines-title">
-                  <h3>
-                    {selectedProject ? selectedProject.pathWithNamespace : '選擇專案檢視詳情'}
-                  </h3>
-                </div>
-                {selectedProject && (
-                  <div className="gitlab-wb-controls">
-                    <select
-                      className="ui-input sm mono"
-                      value={selectedBranch || selectedProject.defaultBranch}
-                      onChange={(e) => {
-                        setSelectedBranch(e.target.value);
-                        setTreePath('');
-                        setBlobPreview(null);
-                      }}
-                    >
-                      {(branches.length > 0
-                        ? branches.map((b) => b.name)
-                        : [selectedProject.defaultBranch]
-                      ).map((br) => (
-                        <option key={br} value={br}>
-                          {br}
-                        </option>
-                      ))}
-                    </select>
-                    <a
-                      href={selectedProject.webUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-ghost btn-sm"
-                    >
-                      <IconExternal size={12} />
-                      GitLab 開啟
-                    </a>
-                  </div>
+        {/* Simplified 3-Tab Navigation */}
+        <nav className="gl-clean-tabs" role="tablist" aria-label="GitLab 功能分頁">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'wiki'}
+            className={`gl-clean-tab ${section === 'wiki' ? 'active' : ''}`}
+            onClick={() => setSection('wiki')}
+          >
+            <span>專案與 Wiki 知識庫</span>
+            <span className="gl-tab-pill">{selectedCount} 已選</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'mrs'}
+            className={`gl-clean-tab ${section === 'mrs' ? 'active' : ''}`}
+            onClick={() => setSection('mrs')}
+          >
+            <span>Merge Requests</span>
+            <span className="gl-tab-pill">{mrs.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'browse'}
+            className={`gl-clean-tab ${section === 'browse' ? 'active' : ''}`}
+            onClick={() => setSection('browse')}
+          >
+            <span>程式瀏覽</span>
+          </button>
+        </nav>
+
+        {loadError && <div className="gl-error-banner">{loadError}</div>}
+
+        {/* ================= TAB 1: 專案與 Wiki 知識庫（搜尋勾選 + 精簡美化卡片） ================= */}
+        {section === 'wiki' && (
+          <section className="gl-wiki-workspace">
+            {/* Compact KPI Strip */}
+            <div className="gl-kpi-strip">
+              <div className="gl-kpi-card">
+                <span className="gl-kpi-label">已納入 Wiki 專案</span>
+                <strong className="gl-kpi-val">{selectedCount}</strong>
+              </div>
+              <div className="gl-kpi-card">
+                <span className="gl-kpi-label">已產生知識文件</span>
+                <strong className="gl-kpi-val">{generatedCount}</strong>
+              </div>
+              <div className="gl-kpi-card">
+                <span className="gl-kpi-label">開啟中 MR</span>
+                <strong className="gl-kpi-val">{mrs.length}</strong>
+              </div>
+              <div className="gl-kpi-card">
+                <span className="gl-kpi-label">上次更新 Wiki</span>
+                <strong className="gl-kpi-val sm">
+                  {formatRelativeTime(wikiStatus?.lastUpdatedAt)}
+                </strong>
+              </div>
+            </div>
+
+            {/* Selected Wiki Projects Pill Bar */}
+            <div className="gl-selected-panel">
+              <div className="gl-selected-head">
+                <strong>已勾選納入 GitLab Wiki-Doc 的專案（{selectedCount}）</strong>
+                {wikiStatus?.indexMarkdown && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() =>
+                      setPreviewDoc({
+                        title: '00-GITLAB-INDEX.md（總索引）',
+                        content: wikiStatus.indexMarkdown,
+                      })
+                    }
+                  >
+                    預覽總索引 Markdown
+                  </button>
                 )}
               </div>
-
-              {selectedProject && (
-                <div className="gitlab-pill-group">
-                  {(
-                    [
-                      ['files', '檔案瀏覽 (Files)'],
-                      ['commits', 'Commits'],
-                      ['branches', 'Branches'],
-                      ['pipelines', 'CI/CD Pipelines & Jobs'],
-                    ] as Array<[ProjectSubTab, string]>
-                  ).map(([t, label]) => (
-                    <button
-                      key={t}
-                      type="button"
-                      className={`gitlab-filter-pill ${projectSubTab === t ? 'active' : ''}`}
-                      onClick={() => setProjectSubTab(t)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              {selectedCount === 0 ? (
+                <div className="gl-selected-empty">
+                  尚未勾選任何專案。請在下方透過關鍵字搜尋公司 GitLab 專案，勾選「納入 Wiki」後按上方「立即更新Wiki」。
                 </div>
-              )}
-
-              {!selectedProject ? (
-                <div className="gitlab-empty-inline">請從左側選擇任一專案</div>
-              ) : loadingWorkbench ? (
-                <div className="gitlab-empty-inline">載入中...</div>
-              ) : projectSubTab === 'files' ? (
-                <div className="gitlab-files-wb">
-                  <div className="gitlab-breadcrumbs">
-                    <button
-                      type="button"
-                      className="gitlab-crumb"
-                      onClick={() => {
-                        setTreePath('');
-                        setBlobPreview(null);
-                      }}
-                    >
-                      /
-                    </button>
-                    {pathBreadcrumbs.map((seg, i) => {
-                      const partial = pathBreadcrumbs.slice(0, i + 1).join('/');
-                      return (
-                        <React.Fragment key={partial}>
-                          <span>/</span>
+              ) : (
+                <div className="gl-selected-chips">
+                  {(wikiStatus?.selectedProjects ?? []).map((sp) => {
+                    const doc = generatedDocMap.get(sp.id);
+                    return (
+                      <div key={sp.id} className="gl-selected-chip">
+                        <span className="gl-selected-chip-path">{sp.pathWithNamespace}</span>
+                        {doc && (
                           <button
                             type="button"
-                            className="gitlab-crumb"
-                            onClick={() => {
-                              setTreePath(partial);
-                              setBlobPreview(null);
-                            }}
+                            className="gl-chip-preview-btn"
+                            onClick={() => void handleOpenDocPreview(doc.slug, sp.pathWithNamespace)}
+                            title="預覽此專案產出的 Wiki-Doc"
                           >
-                            {seg}
+                            預覽
                           </button>
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-
-                  {blobPreview ? (
-                    <div className="gitlab-blob-viewer">
-                      <div className="gitlab-blob-head">
-                        <span className="mono">{blobPreview.path}</span>
-                        <button
-                          type="button"
-                          className="btn-ghost btn-sm"
-                          onClick={() => setBlobPreview(null)}
-                        >
-                          返回目錄
-                        </button>
-                      </div>
-                      {blobPreview.truncated && (
-                        <div className="gitlab-settings-hint">（檔案過大，僅顯示前 120,000 字元）</div>
-                      )}
-                      <pre className="gitlab-code-pre">{blobPreview.content}</pre>
-                    </div>
-                  ) : treeEntries.length === 0 ? (
-                    <div className="gitlab-empty-inline">此目錄沒有檔案</div>
-                  ) : (
-                    <div className="gitlab-tree-list">
-                      {treeEntries.map((ent) => (
-                        <button
-                          key={ent.path}
-                          type="button"
-                          className="gitlab-tree-row"
-                          onClick={() => void handleOpenBlob(ent)}
-                        >
-                          <span className="gitlab-tree-icon">
-                            {ent.entryType === 'tree' ? '📁' : '📄'}
-                          </span>
-                          <span className="gitlab-tree-name">{ent.name}</span>
-                          <span className="gitlab-tree-mode mono">{ent.entryType}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : projectSubTab === 'commits' ? (
-                commits.length === 0 ? (
-                  <div className="gitlab-empty-inline">無 Commit 紀錄</div>
-                ) : (
-                  <div className="gitlab-compact-list">
-                    {commits.map((c) => (
-                      <a
-                        key={c.id}
-                        href={c.webUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="gitlab-compact-row"
-                      >
-                        <div className="gitlab-compact-main">
-                          <div className="gitlab-card-top">
-                            <code className="gitlab-key">{c.shortId}</code>
-                            <span className="gitlab-compact-title">{c.title}</span>
-                          </div>
-                          <div className="gitlab-card-meta">
-                            <span>{c.authorName}</span>
-                            <span>{formatRelativeTime(c.authoredDate)}</span>
-                          </div>
-                        </div>
-                      </a>
-                    ))}
-                  </div>
-                )
-              ) : projectSubTab === 'branches' ? (
-                branches.length === 0 ? (
-                  <div className="gitlab-empty-inline">無分支資料</div>
-                ) : (
-                  <div className="gitlab-compact-list">
-                    {branches.map((b) => (
-                      <div key={b.name} className="gitlab-compact-row">
-                        <div className="gitlab-compact-main">
-                          <div className="gitlab-card-top">
-                            <code className="gitlab-key">{b.name}</code>
-                            {b.default && <span className="gitlab-badge is-success">default</span>}
-                            {b.protected && <span className="gitlab-badge is-running">protected</span>}
-                            {b.merged && <span className="gitlab-badge">merged</span>}
-                          </div>
-                          <div className="gitlab-card-meta">
-                            <span>
-                              <code>{b.commitShortId}</code> {b.commitTitle}
-                            </span>
-                            <span>{formatRelativeTime(b.committedDate)}</span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => {
-                            setSelectedBranch(b.name);
-                            setProjectSubTab('files');
-                          }}
-                        >
-                          看檔案
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )
-              ) : pipelines.length === 0 ? (
-                <div className="gitlab-empty-inline">此專案近期無 CI/CD Pipeline 紀錄</div>
-              ) : (
-                <div className="gitlab-pipeline-list">
-                  {pipelines.map((pl) => {
-                    const isExpanded = expandedPipelineId === pl.id;
-                    const jobs = pipelineJobs[pl.id] ?? [];
-                    return (
-                      <div key={pl.id} className="gitlab-pipeline-wrap">
-                        <div
-                          className="gitlab-pipeline-row is-clickable"
-                          onClick={() => void handleTogglePipelineJobs(pl.id)}
-                        >
-                          <span className={`gitlab-badge ${pipelineBadgeClass(pl.status)}`}>
-                            {pl.status}
-                          </span>
-                          <span className="gitlab-pipeline-id mono">#{pl.id}</span>
-                          <span className="gitlab-pipeline-ref mono">{pl.refName}</span>
-                          <span className="gitlab-pipeline-sha mono">{pl.sha}</span>
-                          <span className="gitlab-pipeline-source">{pl.source || 'push'}</span>
-                          <span className="gitlab-pipeline-time">
-                            {formatRelativeTime(pl.updatedAt)}
-                          </span>
-                        </div>
-                        {isExpanded && (
-                          <div className="gitlab-jobs-panel">
-                            {jobs.length === 0 ? (
-                              <span className="gitlab-settings-hint">載入 Jobs 或無 Job 資料...</span>
-                            ) : (
-                              jobs.map((j) => (
-                                <a
-                                  key={j.id}
-                                  href={j.webUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="gitlab-job-chip"
-                                >
-                                  <span className={`gitlab-badge ${pipelineBadgeClass(j.status)}`}>
-                                    {j.status}
-                                  </span>
-                                  <span>
-                                    {j.stage} / <strong>{j.name}</strong>
-                                  </span>
-                                  {j.duration != null && (
-                                    <span className="mono">{Math.round(j.duration)}s</span>
-                                  )}
-                                </a>
-                              ))
-                            )}
-                          </div>
                         )}
+                        <button
+                          type="button"
+                          className="gl-chip-remove-btn"
+                          onClick={() => removeSelectedProject(sp.id)}
+                          disabled={savingSelection}
+                          aria-label={`從 Wiki 移除 ${sp.name}`}
+                        >
+                          <IconX size={11} />
+                        </button>
                       </div>
                     );
                   })}
                 </div>
               )}
             </div>
-          </div>
-        </section>
-      ) : section === 'mrs' ? (
-        /* ── Section 3: Merge Requests ───────────────────────────── */
-        <section className="gitlab-panel">
-          <div className="gitlab-filter-bar">
-            <div className="gitlab-pill-group">
-              {(
-                [
-                  ['assigned_to_me', '指派給我'],
-                  ['created_by_me', '我建立的'],
-                  ['reviewer', '請我 Review'],
-                  ['all', '全部'],
-                ] as Array<[MrScope, string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`gitlab-filter-pill ${mrScope === val ? 'active' : ''}`}
-                  onClick={() => setMrScope(val)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="gitlab-pill-group">
-              {(
-                [
-                  ['opened', '開啟中'],
-                  ['merged', '已合併'],
-                  ['all', '全部狀態'],
-                ] as Array<['opened' | 'merged' | 'all', string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`gitlab-filter-pill ${mrState === val ? 'active' : ''}`}
-                  onClick={() => setMrState(val)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
 
-          {mrs.length === 0 ? (
-            <div className="gitlab-empty-inline">
-              {loading ? '正在查詢 Merge Requests...' : '目前篩選條件下沒有 Merge Requests'}
+            {/* Search & Group Filter Toolbar */}
+            <div className="gl-search-toolbar">
+              <form
+                className="gl-search-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void loadProjectsAndGroups(searchText);
+                }}
+              >
+                <IconSearch size={14} />
+                <input
+                  type="text"
+                  className="gl-search-input"
+                  placeholder="輸入專案名稱或群組關鍵字搜尋並勾選要納入 Wiki 的 Project（Enter 搜尋）…"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                />
+                <button type="submit" className="btn-secondary btn-sm" disabled={loading}>
+                  搜尋
+                </button>
+              </form>
+
+              <div className="gl-group-pills">
+                <button
+                  type="button"
+                  className={`gl-pill-btn ${projectFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setProjectFilter('all')}
+                >
+                  全部專案
+                </button>
+                <button
+                  type="button"
+                  className={`gl-pill-btn ${projectFilter === 'starred' ? 'active' : ''}`}
+                  onClick={() => setProjectFilter('starred')}
+                >
+                  ★ 星號專案
+                </button>
+                {groups.slice(0, 8).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`gl-pill-btn ${projectFilter === g.id ? 'active' : ''}`}
+                    onClick={() => setProjectFilter(g.id)}
+                  >
+                    {g.fullPath}
+                  </button>
+                ))}
+              </div>
             </div>
-          ) : (
-            <div className="gitlab-list">
-              {mrs.map((mr) => (
-                <div key={`${mr.projectId}-${mr.iid}`} className="gitlab-card">
-                  <div className="gitlab-card-main">
-                    <div className="gitlab-card-top">
-                      <span className="gitlab-key">
-                        {mr.projectName ? `${mr.projectName}!${mr.iid}` : `!${mr.iid}`}
-                      </span>
-                      {mr.draft && <span className="gitlab-badge is-muted">Draft</span>}
-                      {mr.hasConflicts && <span className="gitlab-badge is-failed">有衝突</span>}
+
+            {/* Clean Project Cards Grid */}
+            {loading && projects.length === 0 ? (
+              <div className="gl-empty-state">正在載入 GitLab 專案列表…</div>
+            ) : projects.length === 0 ? (
+              <div className="gl-empty-state">
+                {config?.configured
+                  ? '查無符合條件的 GitLab 專案，請嘗試更換搜尋關鍵字。'
+                  : '請先點擊上方「連線設定」完成 GitLab 網址與 PAT 認證。'}
+              </div>
+            ) : (
+              <div className="gl-proj-card-grid">
+                {projects.map((p) => {
+                  const isPicked = selectedIds.has(p.id);
+                  const doc = generatedDocMap.get(p.id);
+                  return (
+                    <article
+                      key={p.id}
+                      className={`gl-proj-card ${isPicked ? 'is-picked' : ''}`}
+                    >
+                      <div className="gl-proj-card-top">
+                        <div className="gl-proj-card-titles">
+                          <span className="gl-proj-ns">{p.pathWithNamespace}</span>
+                          <h3>{p.name}</h3>
+                        </div>
+
+                        <label className={`gl-wiki-toggle ${isPicked ? 'is-on' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={isPicked}
+                            disabled={savingSelection}
+                            onChange={() => toggleProjectForWiki(p)}
+                          />
+                          <span>{isPicked ? '已納入 Wiki' : '納入 Wiki'}</span>
+                        </label>
+                      </div>
+
+                      {p.description && <p className="gl-proj-desc">{p.description}</p>}
+
+                      <div className="gl-proj-meta-row">
+                        <span className="gl-tag mono">{p.defaultBranch || 'main'}</span>
+                        {doc?.techStack.map((t) => (
+                          <span key={t} className="gl-tag is-tech">
+                            {t}
+                          </span>
+                        ))}
+                        {doc && (
+                          <span className="gl-tag is-wiki-ready">
+                            <IconCheck size={10} /> Wiki 已產生
+                          </span>
+                        )}
+                        <span className="gl-proj-time">{formatRelativeTime(p.lastActivityAt)}</span>
+                      </div>
+
+                      <div className="gl-proj-card-foot">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => {
+                            setSelectedProject(p);
+                            setSelectedBranch(p.defaultBranch || 'main');
+                            setTreePath('');
+                            setBlobPreview(null);
+                            setProjectSubTab('files');
+                            setSection('browse');
+                          }}
+                        >
+                          瀏覽程式碼
+                        </button>
+                        {doc && (
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            onClick={() => void handleOpenDocPreview(doc.slug, p.pathWithNamespace)}
+                          >
+                            檢視 Wiki
+                          </button>
+                        )}
+                        <a
+                          href={p.webUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn-ghost btn-sm"
+                        >
+                          開啟 <IconExternal size={11} />
+                        </a>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================= TAB 2: MERGE REQUESTS ================= */}
+        {section === 'mrs' && (
+          <section className="gl-mr-section">
+            <div className="gl-mr-toolbar">
+              <div className="gl-group-pills">
+                {(
+                  [
+                    ['all', '全部範圍'],
+                    ['created_by_me', '我建立的'],
+                    ['assigned_to_me', '指派給我'],
+                    ['reviewer', '待我審查'],
+                  ] as Array<[MrScope, string]>
+                ).map(([s, label]) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`gl-pill-btn ${mrScope === s ? 'active' : ''}`}
+                    onClick={() => setMrScope(s)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="gl-group-pills">
+                {(
+                  [
+                    ['opened', '開啟中'],
+                    ['merged', '已合併'],
+                    ['all', '全部狀態'],
+                  ] as const
+                ).map(([st, label]) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`gl-pill-btn ${mrState === st ? 'active' : ''}`}
+                    onClick={() => setMrState(st)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loading && mrs.length === 0 ? (
+              <div className="gl-empty-state">正在載入 Merge Requests…</div>
+            ) : mrs.length === 0 ? (
+              <div className="gl-empty-state">目前沒有符合條件的 Merge Request。</div>
+            ) : (
+              <div className="gl-mr-list">
+                {mrs.map((mr) => (
+                  <article
+                    key={`${mr.projectId}-${mr.iid}`}
+                    className="gl-mr-card"
+                    onClick={() => void openMrDetail(mr)}
+                  >
+                    <div className="gl-mr-card-top">
+                      <span className="gl-tag mono">!{mr.iid}</span>
+                      <span className="gl-proj-ns">{mr.projectName}</span>
                       {mr.pipelineStatus && (
-                        <span className={`gitlab-badge ${pipelineBadgeClass(mr.pipelineStatus)}`}>
+                        <span className={`gl-pipe-badge ${pipelineBadgeClass(mr.pipelineStatus)}`}>
                           CI: {mr.pipelineStatus}
                         </span>
                       )}
-                      {mr.labels.slice(0, 3).map((lb) => (
-                        <span key={lb} className="gitlab-label-chip">
-                          {lb}
-                        </span>
-                      ))}
+                      {mr.hasConflicts && <span className="gl-pipe-badge is-failed">衝突</span>}
+                      <span className="gl-proj-time">{formatRelativeTime(mr.updatedAt)}</span>
                     </div>
-                    <button
-                      type="button"
-                      className="gitlab-card-title-btn"
-                      onClick={() => void handleOpenMrDetail(mr)}
-                    >
-                      {mr.title}
-                    </button>
-                    <div className="gitlab-card-meta">
-                      <span>
-                        <code>{mr.sourceBranch}</code> → <code>{mr.targetBranch}</code>
+                    <h4>{mr.title}</h4>
+                    <div className="gl-mr-card-foot">
+                      <span className="mono">
+                        {mr.sourceBranch} → {mr.targetBranch}
                       </span>
-                      <span>作者：{mr.authorName || '—'}</span>
-                      <span>更新：{formatRelativeTime(mr.updatedAt)}</span>
-                    </div>
-                  </div>
-                  <div className="gitlab-card-actions">
-                    <button
-                      type="button"
-                      className="btn-secondary btn-sm"
-                      onClick={() => void handleOpenMrDetail(mr)}
-                    >
-                      檢視 Diff 與討論
-                    </button>
-                    <a
-                      href={mr.webUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-ghost btn-sm"
-                    >
-                      <IconExternal size={12} />
-                      GitLab
-                    </a>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : section === 'issues' ? (
-        /* ── Section 4: Issues ───────────────────────────────────── */
-        <section className="gitlab-panel">
-          <div className="gitlab-filter-bar">
-            <div className="gitlab-pill-group">
-              {(
-                [
-                  ['assigned_to_me', '指派給我'],
-                  ['created_by_me', '我建立的'],
-                  ['all', '全部'],
-                ] as Array<['assigned_to_me' | 'created_by_me' | 'all', string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`gitlab-filter-pill ${issueScope === val ? 'active' : ''}`}
-                  onClick={() => setIssueScope(val)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="gitlab-pill-group">
-              {(
-                [
-                  ['opened', '開啟中'],
-                  ['closed', '已關閉'],
-                  ['all', '全部'],
-                ] as Array<['opened' | 'closed' | 'all', string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`gitlab-filter-pill ${issueState === val ? 'active' : ''}`}
-                  onClick={() => setIssueState(val)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {issues.length === 0 ? (
-            <div className="gitlab-empty-inline">
-              {loading ? '正在查詢 Issues...' : '目前篩選條件下沒有 GitLab Issues'}
-            </div>
-          ) : (
-            <div className="gitlab-list">
-              {issues.map((it) => (
-                <div key={`${it.projectId}-${it.iid}`} className="gitlab-card">
-                  <div className="gitlab-card-main">
-                    <div className="gitlab-card-top">
-                      <span className="gitlab-key">
-                        {it.projectName ? `${it.projectName}#${it.iid}` : `#${it.iid}`}
-                      </span>
-                      <span className={`gitlab-badge ${it.state === 'opened' ? 'is-running' : ''}`}>
-                        {it.state}
-                      </span>
-                      {it.labels.slice(0, 3).map((lb) => (
-                        <span key={lb} className="gitlab-label-chip">
-                          {lb}
-                        </span>
-                      ))}
-                    </div>
-                    <a
-                      href={it.webUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="gitlab-card-title"
-                    >
-                      {it.title}
-                    </a>
-                    <div className="gitlab-card-meta">
-                      <span>作者：{it.authorName || '—'}</span>
-                      <span>更新：{formatRelativeTime(it.updatedAt)}</span>
-                    </div>
-                  </div>
-                  <a
-                    href={it.webUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-ghost btn-sm"
-                  >
-                    <IconExternal size={12} />
-                    開啟
-                  </a>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : section === 'todos' ? (
-        /* ── Section 5: To-Do List ───────────────────────────────── */
-        <section className="gitlab-panel">
-          <div className="gitlab-filter-bar">
-            <div className="gitlab-pill-group">
-              <button
-                type="button"
-                className={`gitlab-filter-pill ${todoState === 'pending' ? 'active' : ''}`}
-                onClick={() => setTodoState('pending')}
-              >
-                待處理 (Pending)
-              </button>
-              <button
-                type="button"
-                className={`gitlab-filter-pill ${todoState === 'done' ? 'active' : ''}`}
-                onClick={() => setTodoState('done')}
-              >
-                已完成 (Done)
-              </button>
-            </div>
-          </div>
-
-          {todos.length === 0 ? (
-            <div className="gitlab-empty-inline">
-              {loading ? '正在查詢 To-Do 清單...' : '目前沒有符合條件的 To-Do 項目'}
-            </div>
-          ) : (
-            <div className="gitlab-list">
-              {todos.map((td) => (
-                <div key={td.id} className="gitlab-card">
-                  <div className="gitlab-card-main">
-                    <div className="gitlab-card-top">
-                      <span className="gitlab-badge is-running">{td.actionName}</span>
-                      <span className="gitlab-badge">{td.targetType}</span>
-                      <span className="gitlab-key">{td.projectName}</span>
-                    </div>
-                    <a
-                      href={td.targetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="gitlab-card-title"
-                    >
-                      {td.targetTitle || td.body}
-                    </a>
-                    {td.body && td.body !== td.targetTitle && (
-                      <p className="gitlab-project-desc">{td.body}</p>
-                    )}
-                    <div className="gitlab-card-meta">
-                      <span>發起人：{td.authorName}</span>
-                      <span>時間：{formatRelativeTime(td.createdAt)}</span>
-                    </div>
-                  </div>
-                  <div className="gitlab-card-actions">
-                    {td.state === 'pending' && (
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => void handleMarkTodoDone(td.id)}
+                      <span>作者：{mr.authorName}</span>
+                      <a
+                        href={mr.webUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn-ghost btn-sm"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <IconCheck size={12} />
-                        標記完成
-                      </button>
-                    )}
-                    <a
-                      href={td.targetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-ghost btn-sm"
-                    >
-                      <IconExternal size={12} />
-                      前往
-                    </a>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : (
-        /* ── Section 6: Snippets ─────────────────────────────────── */
-        <section className="gitlab-panel">
-          {snippets.length === 0 ? (
-            <div className="gitlab-empty-inline">
-              {loading ? '正在查詢 Snippets...' : '目前沒有任何 GitLab Snippets'}
-            </div>
-          ) : (
-            <div className="gitlab-list">
-              {snippets.map((sn) => (
-                <div key={sn.id} className="gitlab-card">
-                  <div className="gitlab-card-main">
-                    <div className="gitlab-card-top">
-                      <span className="gitlab-key">#{sn.id}</span>
-                      <span className="gitlab-badge">{sn.visibility}</span>
-                      {sn.fileName && <code className="gitlab-key">{sn.fileName}</code>}
+                        開啟 GitLab <IconExternal size={11} />
+                      </a>
                     </div>
-                    <a
-                      href={sn.webUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="gitlab-card-title"
-                    >
-                      {sn.title}
-                    </a>
-                    {sn.description && <p className="gitlab-project-desc">{sn.description}</p>}
-                    <div className="gitlab-card-meta">
-                      <span>作者：{sn.authorName}</span>
-                      <span>更新：{formatRelativeTime(sn.updatedAt)}</span>
-                    </div>
-                  </div>
-                  <a
-                    href={sn.webUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-ghost btn-sm"
-                  >
-                    <IconExternal size={12} />
-                    檢視
-                  </a>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
-      {/* Slide-over MR Detail Drawer */}
-      {(selectedMrDetail || loadingMrDetail) && (
-        <div
-          className="gitlab-drawer-backdrop"
-          onClick={() => setSelectedMrDetail(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="gitlab-drawer" onClick={(e) => e.stopPropagation()}>
-            {loadingMrDetail || !selectedMrDetail ? (
-              <div className="gitlab-empty-inline">正在讀取 Merge Request 詳情與 Diff...</div>
-            ) : (
-              <>
-                <header className="gitlab-drawer-head">
-                  <div>
-                    <div className="gitlab-card-top">
-                      <span className="gitlab-key">
-                        {selectedMrDetail.summary.projectName}!{selectedMrDetail.summary.iid}
-                      </span>
-                      <span className="gitlab-badge is-running">
-                        {selectedMrDetail.summary.state}
-                      </span>
-                      {selectedMrDetail.mergeStatus && (
-                        <span className="gitlab-badge">{selectedMrDetail.mergeStatus}</span>
-                      )}
-                      {selectedMrDetail.summary.pipelineStatus && (
-                        <span
-                          className={`gitlab-badge ${pipelineBadgeClass(selectedMrDetail.summary.pipelineStatus)}`}
-                        >
-                          CI: {selectedMrDetail.summary.pipelineStatus}
-                        </span>
-                      )}
-                    </div>
-                    <h3>{selectedMrDetail.summary.title}</h3>
-                    <div className="gitlab-card-meta">
-                      <code>{selectedMrDetail.summary.sourceBranch}</code> →{' '}
-                      <code>{selectedMrDetail.summary.targetBranch}</code> ·{' '}
-                      {selectedMrDetail.summary.authorName}
-                    </div>
-                  </div>
-                  <div className="gitlab-card-actions">
-                    <a
-                      href={selectedMrDetail.summary.webUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-secondary btn-sm"
-                    >
-                      <IconExternal size={12} />
-                      GitLab 開啟
-                    </a>
+        {/* ================= TAB 3: CODE BROWSER ================= */}
+        {section === 'browse' && (
+          <section className="gl-browse-section">
+            <div className="gl-browse-bar">
+              <select
+                className="ui-input sm"
+                value={selectedProject?.id ?? ''}
+                onChange={(e) => {
+                  const p = projects.find((x) => x.id === Number(e.target.value)) || null;
+                  setSelectedProject(p);
+                  setSelectedBranch(p?.defaultBranch || 'main');
+                  setTreePath('');
+                  setBlobPreview(null);
+                }}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.pathWithNamespace}
+                  </option>
+                ))}
+              </select>
+
+              {branches.length > 0 && (
+                <select
+                  className="ui-input sm mono"
+                  value={selectedBranch}
+                  onChange={(e) => {
+                    setSelectedBranch(e.target.value);
+                    setTreePath('');
+                    setBlobPreview(null);
+                  }}
+                >
+                  {branches.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div className="gl-group-pills">
+                {(
+                  [
+                    ['files', '檔案目錄'],
+                    ['commits', 'Commits'],
+                    ['branches', '分支'],
+                    ['pipelines', 'CI Pipelines'],
+                  ] as Array<[ProjectSubTab, string]>
+                ).map(([t, label]) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`gl-pill-btn ${projectSubTab === t ? 'active' : ''}`}
+                    onClick={() => setProjectSubTab(t)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {!selectedProject ? (
+              <div className="gl-empty-state">請先於上方選擇一個 GitLab 專案。</div>
+            ) : loadingWorkbench ? (
+              <div className="gl-empty-state">載入中…</div>
+            ) : projectSubTab === 'files' ? (
+              <div className="gl-files-split">
+                <div className="gl-tree-card">
+                  {treePath && (
                     <button
                       type="button"
-                      className="btn-icon sm"
-                      onClick={() => setSelectedMrDetail(null)}
-                      aria-label="關閉"
+                      className="gl-tree-row is-up"
+                      onClick={() => {
+                        const parts = treePath.split('/');
+                        parts.pop();
+                        setTreePath(parts.join('/'));
+                        setBlobPreview(null);
+                      }}
                     >
-                      <IconX size={15} />
+                      ↩ 返回上層（{treePath}）
                     </button>
-                  </div>
-                </header>
-
-                <div className="gitlab-drawer-tabs">
-                  <button
-                    type="button"
-                    className={`gitlab-filter-pill ${mrDrawerTab === 'overview' ? 'active' : ''}`}
-                    onClick={() => setMrDrawerTab('overview')}
-                  >
-                    說明 (Description)
-                  </button>
-                  <button
-                    type="button"
-                    className={`gitlab-filter-pill ${mrDrawerTab === 'changes' ? 'active' : ''}`}
-                    onClick={() => setMrDrawerTab('changes')}
-                  >
-                    檔案變更 ({selectedMrDetail.changes.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={`gitlab-filter-pill ${mrDrawerTab === 'notes' ? 'active' : ''}`}
-                    onClick={() => setMrDrawerTab('notes')}
-                  >
-                    討論留言 ({selectedMrDetail.notes.filter((n) => !n.system).length})
-                  </button>
+                  )}
+                  {treeEntries.map((entry) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      className="gl-tree-row"
+                      onClick={() => void openBlobFile(entry)}
+                    >
+                      <span>{entry.entryType === 'tree' ? '📁' : '📄'}</span>
+                      <span className="mono">{entry.name}</span>
+                    </button>
+                  ))}
                 </div>
-
-                <div className="gitlab-drawer-body">
-                  {mrDrawerTab === 'overview' ? (
-                    <pre className="gitlab-desc-pre">
-                      {selectedMrDetail.description || '（無 MR 描述）'}
-                    </pre>
-                  ) : mrDrawerTab === 'changes' ? (
-                    selectedMrDetail.changes.length === 0 ? (
-                      <div className="gitlab-empty-inline">無檔案變更紀錄</div>
-                    ) : (
-                      <div className="gitlab-diff-list">
-                        {selectedMrDetail.changes.map((ch) => (
-                          <details key={ch.newPath} className="gitlab-diff-card" open>
-                            <summary className="gitlab-diff-head mono">
-                              <span>{ch.newPath}</span>
-                              {ch.newFile && <span className="gitlab-badge is-success">NEW</span>}
-                              {ch.deletedFile && (
-                                <span className="gitlab-badge is-failed">DELETED</span>
-                              )}
-                              {ch.renamedFile && <span className="gitlab-badge">RENAMED</span>}
-                            </summary>
-                            <pre className="gitlab-code-pre">{ch.diff}</pre>
-                          </details>
-                        ))}
+                <div className="gl-blob-card">
+                  {blobPreview ? (
+                    <>
+                      <div className="gl-blob-head">
+                        <strong className="mono">{blobPreview.path}</strong>
+                        <span className="mono">{blobPreview.refName}</span>
                       </div>
-                    )
+                      <pre className="gl-blob-pre">{blobPreview.content}</pre>
+                    </>
                   ) : (
-                    <div className="gitlab-notes-pane">
-                      <div className="gitlab-notes-list">
-                        {selectedMrDetail.notes.filter((n) => !n.system).length === 0 ? (
-                          <div className="gitlab-empty-inline">尚無人工討論留言</div>
-                        ) : (
-                          selectedMrDetail.notes
-                            .filter((n) => !n.system)
-                            .map((n) => (
-                              <div key={n.id} className="gitlab-note-item">
-                                <div className="gitlab-card-meta">
-                                  <strong>{n.authorName || n.authorUsername}</strong>
-                                  <span>{formatRelativeTime(n.createdAt)}</span>
-                                </div>
-                                <div className="gitlab-note-body">{n.body}</div>
-                              </div>
-                            ))
-                        )}
-                      </div>
-                      <div className="gitlab-note-composer">
-                        <input
-                          type="text"
-                          className="ui-input sm"
-                          placeholder="輸入留言（Enter 送出；需具備 api 權限 PAT）"
-                          value={mrNoteInput}
-                          onChange={(e) => setMrNoteInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (isPlainEnter(e)) {
-                              e.preventDefault();
-                              void handlePostMrNote();
-                            }
-                          }}
-                          disabled={postingMrNote}
-                        />
-                        <button
-                          type="button"
-                          className="btn-primary btn-sm"
-                          onClick={() => void handlePostMrNote()}
-                          disabled={postingMrNote || !mrNoteInput.trim()}
-                        >
-                          <IconSend size={12} />
-                          送出
-                        </button>
-                      </div>
-                    </div>
+                    <div className="gl-empty-state">點選左側檔案以預覽內容</div>
                   )}
                 </div>
-              </>
+              </div>
+            ) : projectSubTab === 'commits' ? (
+              <div className="gl-mr-list">
+                {commits.map((c) => (
+                  <div key={c.id} className="gl-mr-card">
+                    <div className="gl-mr-card-top">
+                      <span className="gl-tag mono">{c.shortId}</span>
+                      <span>{c.authorName}</span>
+                      <span className="gl-proj-time">{formatRelativeTime(c.authoredDate)}</span>
+                    </div>
+                    <h4>{c.title}</h4>
+                  </div>
+                ))}
+              </div>
+            ) : projectSubTab === 'branches' ? (
+              <div className="gl-mr-list">
+                {branches.map((b) => (
+                  <div key={b.name} className="gl-mr-card">
+                    <div className="gl-mr-card-top">
+                      <strong className="mono">{b.name}</strong>
+                      {b.default && <span className="gl-tag is-wiki-ready">default</span>}
+                      {b.protected && <span className="gl-tag">protected</span>}
+                      <span className="gl-proj-time">{formatRelativeTime(b.committedDate)}</span>
+                    </div>
+                    <p className="gl-proj-desc">{b.commitTitle}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="gl-mr-list">
+                {pipelines.map((pl) => (
+                  <div
+                    key={pl.id}
+                    className="gl-mr-card"
+                    onClick={() => void togglePipelineJobs(pl.id)}
+                  >
+                    <div className="gl-mr-card-top">
+                      <span className={`gl-pipe-badge ${pipelineBadgeClass(pl.status)}`}>
+                        {pl.status}
+                      </span>
+                      <span className="gl-tag mono">#{pl.id}</span>
+                      <span className="mono">{pl.refName}</span>
+                      <span className="gl-proj-time">{formatRelativeTime(pl.updatedAt)}</span>
+                    </div>
+                    {expandedPipelineId === pl.id && pipelineJobs[pl.id] && (
+                      <div className="gl-jobs-strip">
+                        {pipelineJobs[pl.id].map((j) => (
+                          <span key={j.id} className={`gl-pipe-badge ${pipelineBadgeClass(j.status)}`}>
+                            {j.stage}: {j.name} ({j.status})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* Wiki-Doc Markdown Preview Modal */}
+      {previewDoc && (
+        <div className="modal-backdrop" onClick={() => setPreviewDoc(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 'min(820px, 92vw)', maxHeight: '84vh', display: 'flex', flexDirection: 'column' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <strong>GitLab Wiki-Doc 預覽 · {previewDoc.title}</strong>
+              <button type="button" className="btn-icon sm" onClick={() => setPreviewDoc(null)}>
+                <IconX size={15} />
+              </button>
+            </div>
+            <pre className="gl-blob-pre" style={{ flex: 1, overflow: 'auto', margin: 0, padding: 18 }}>
+              {previewDoc.content}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* MR Detail Drawer Modal */}
+      {(selectedMrDetail || loadingMrDetail) && (
+        <div className="modal-backdrop" onClick={() => setSelectedMrDetail(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 'min(880px, 94vw)', maxHeight: '86vh', display: 'flex', flexDirection: 'column' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <strong>
+                {selectedMrDetail
+                  ? `!${selectedMrDetail.summary.iid} · ${selectedMrDetail.summary.title}`
+                  : '載入 MR 詳情…'}
+              </strong>
+              <button
+                type="button"
+                className="btn-icon sm"
+                onClick={() => setSelectedMrDetail(null)}
+              >
+                <IconX size={15} />
+              </button>
+            </div>
+            {selectedMrDetail && (
+              <div style={{ padding: 18, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div className="gl-group-pills">
+                  <button
+                    type="button"
+                    className={`gl-pill-btn ${mrDrawerTab === 'overview' ? 'active' : ''}`}
+                    onClick={() => setMrDrawerTab('overview')}
+                  >
+                    說明
+                  </button>
+                  <button
+                    type="button"
+                    className={`gl-pill-btn ${mrDrawerTab === 'changes' ? 'active' : ''}`}
+                    onClick={() => setMrDrawerTab('changes')}
+                  >
+                    變更檔案 ({selectedMrDetail.changes.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`gl-pill-btn ${mrDrawerTab === 'notes' ? 'active' : ''}`}
+                    onClick={() => setMrDrawerTab('notes')}
+                  >
+                    留言 ({selectedMrDetail.notes.length})
+                  </button>
+                </div>
+
+                {mrDrawerTab === 'overview' && (
+                  <pre className="gl-blob-pre">
+                    {selectedMrDetail.description || '（此 MR 尚無描述）'}
+                  </pre>
+                )}
+
+                {mrDrawerTab === 'changes' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {selectedMrDetail.changes.map((ch) => (
+                      <div key={ch.newPath} className="gl-tree-card">
+                        <div className="gl-blob-head">
+                          <strong className="mono">{ch.newPath}</strong>
+                        </div>
+                        <pre className="gl-blob-pre">{ch.diff}</pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {mrDrawerTab === 'notes' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {selectedMrDetail.notes.map((n) => (
+                      <div key={n.id} className="gl-mr-card">
+                        <div className="gl-mr-card-top">
+                          <strong>{n.authorName}</strong>
+                          <span className="gl-proj-time">{formatRelativeTime(n.createdAt)}</span>
+                        </div>
+                        <p className="gl-proj-desc">{n.body}</p>
+                      </div>
+                    ))}
+                    <form onSubmit={handlePostMrNote} style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="text"
+                        className="ui-input sm"
+                        style={{ flex: 1 }}
+                        placeholder="新增 Review 留言（Enter 送出）…"
+                        value={mrNoteInput}
+                        onChange={(e) => setMrNoteInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isPlainEnter(e)) {
+                            e.preventDefault();
+                            void handlePostMrNote(e);
+                          }
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary btn-sm"
+                        disabled={postingMrNote || !mrNoteInput.trim()}
+                      >
+                        <IconSend size={12} />
+                        送出
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

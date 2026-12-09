@@ -15,6 +15,7 @@ interface ChatMsg {
 
 interface TabBuilderModalProps {
   editingTab?: CustomTabDetail | null;
+  googleSignedIn?: boolean;
   onClose: () => void;
   onCreated: (tab: CustomTabDetail) => void;
   onNotify: (message: string, isError?: boolean) => void;
@@ -22,6 +23,7 @@ interface TabBuilderModalProps {
 
 export const TabBuilderModal: React.FC<TabBuilderModalProps> = ({
   editingTab,
+  googleSignedIn = false,
   onClose,
   onCreated,
   onNotify,
@@ -47,6 +49,7 @@ export const TabBuilderModal: React.FC<TabBuilderModalProps> = ({
           features: [],
           apiEndpoints: [],
           previewHtml: editingTab.html,
+          backupToGdrive: editingTab.manifest.backupToGdrive ?? true,
         }
       : null
   );
@@ -92,7 +95,10 @@ export const TabBuilderModal: React.FC<TabBuilderModalProps> = ({
       if (data.conversationId) setConversationId(data.conversationId);
       setMessages((prev) => [...prev, { role: 'assistant', content: data.reply }]);
       if (data.plan) {
-        setPlan(data.plan);
+        setPlan({
+          ...data.plan,
+          backupToGdrive: data.plan.backupToGdrive ?? plan?.backupToGdrive ?? true,
+        });
         setStage(plan ? 3 : 2);
       }
       if (data.warning) {
@@ -263,6 +269,27 @@ export const TabBuilderModal: React.FC<TabBuilderModalProps> = ({
                         }}
                       />
                     </label>
+                  </div>
+                  <div className="tab-builder-backup-opt">
+                    <label className="gl-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={plan.backupToGdrive ?? true}
+                        onChange={(e) => {
+                          setPlan({ ...plan, backupToGdrive: e.target.checked });
+                          setStage(3);
+                        }}
+                      />
+                      <span>
+                        <strong>是否需要 Google Drive 備份</strong>（勾選後將納入{' '}
+                        <code>nina-sui/schema/custom_tabs/</code> 隨右上角 Drive 按鈕同步）
+                      </span>
+                    </label>
+                    {!googleSignedIn && (plan.backupToGdrive ?? true) && (
+                      <span className="tab-builder-backup-hint">
+                        🔒 尚未登入 Google 帳號，登入後即會自動納入雲端備份
+                      </span>
+                    )}
                   </div>
                   {plan.features.length > 0 && (
                     <div className="tab-builder-plan-features">

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { isPlainEnter } from '../utils/ime';
+import { compareJiraKeysDesc } from '../utils/jiraSort';
 import type {
   ExecuteJiraPlanResponse,
   JiraAuthMode,
@@ -31,6 +32,9 @@ interface JiraViewProps {
   onNotify: (message: string, isError?: boolean) => void;
   focusIssueKey?: string | null;
   onConsumedFocusKey?: () => void;
+  googleAuth?: import('../types/companion').GoogleAuthStatusPublic | null;
+  onQuickGoogleLogin?: () => void;
+  onOpenGoogleSettings?: () => void;
 }
 
 type UploadTarget = 'comment' | 'append_description' | 'replace_description';
@@ -75,7 +79,11 @@ export const JiraView: React.FC<JiraViewProps> = ({
   onNotify,
   focusIssueKey,
   onConsumedFocusKey,
+  googleAuth,
+  onQuickGoogleLogin,
+  onOpenGoogleSettings,
 }) => {
+  const canUseGemini = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.gemini);
   const [config, setConfig] = useState<JiraConfigPublic | null>(() => cachedJiraConfig);
   const [configOpen, setConfigOpen] = useState(false);
 
@@ -125,6 +133,20 @@ export const JiraView: React.FC<JiraViewProps> = ({
   const [subtasksDirty, setSubtasksDirty] = useState(false);
   const [newSubtaskInput, setNewSubtaskInput] = useState('');
   const [savingSubtasks, setSavingSubtasks] = useState(false);
+  const [dragSubIdx, setDragSubIdx] = useState<number | null>(null);
+  const [dragOverSubIdx, setDragOverSubIdx] = useState<number | null>(null);
+
+  const reorderSubtasks = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setEditableSubtasks((prev) => {
+      if (fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+    setSubtasksDirty(true);
+  };
 
   const loadConfigAndDrafts = useCallback(async () => {
     try {
@@ -524,13 +546,16 @@ export const JiraView: React.FC<JiraViewProps> = ({
 
   const filteredIssues = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return issues;
-    return issues.filter(
-      (i) =>
-        i.key.toLowerCase().includes(q) ||
-        i.summary.toLowerCase().includes(q) ||
-        i.status.toLowerCase().includes(q)
-    );
+    const matched = !q
+      ? issues
+      : issues.filter(
+          (i) =>
+            i.key.toLowerCase().includes(q) ||
+            i.summary.toLowerCase().includes(q) ||
+            i.status.toLowerCase().includes(q)
+        );
+    // Main task 統一依 IEINBUIS-* 編號由大到小排序
+    return [...matched].sort((a, b) => compareJiraKeysDesc(a.key, b.key));
   }, [issues, filterText]);
 
   return (
@@ -552,12 +577,27 @@ export const JiraView: React.FC<JiraViewProps> = ({
           <div className="jira-topbar-right">
             <button
               type="button"
-              className="btn-primary btn-sm"
-              onClick={() => setGeminiModalOpen(true)}
-              title="與 Gemini 討論 → 建立 Implementation Plan（含 Sub-tasks）→ 修改並確認後執行 Jira 建卡／改卡"
+              className={`btn-primary btn-sm ${!canUseGemini ? 'is-google-locked' : ''}`}
+              onClick={() => {
+                if (!googleAuth?.signedIn) {
+                  onQuickGoogleLogin?.();
+                  return;
+                }
+                if (!googleAuth.capabilities.gemini) {
+                  onNotify('尚未授權 Gemini AI 權限，請於「設定 → Google 帳號與權限」勾選並更新權限', true);
+                  onOpenGoogleSettings?.();
+                  return;
+                }
+                setGeminiModalOpen(true);
+              }}
+              title={
+                canUseGemini
+                  ? '與 Gemini 討論 → 建立 Implementation Plan（含 Sub-tasks）→ 修改並確認後執行 Jira 建卡／改卡'
+                  : '🔒 需先登入 Google 帳號並授權 Gemini AI（generative-language）權限'
+              }
             >
               <IconSparkle size={13} />
-              詢問 Gemini
+              {canUseGemini ? '詢問 Gemini' : '🔒 詢問 Gemini'}
             </button>
 
             <button
@@ -886,8 +926,44 @@ export const JiraView: React.FC<JiraViewProps> = ({
                           {editableSubtasks.map((sub, idx) => (
                             <div
                               key={`${selectedKey}-sub-${idx}`}
-                              className={`jira-subtask-row ${sub.done ? 'is-done' : ''}`}
+                              className={`jira-subtask-row ${sub.done ? 'is-done' : ''} ${
+                                dragSubIdx === idx ? 'is-dragging' : ''
+                              } ${dragOverSubIdx === idx && dragSubIdx !== idx ? 'is-drag-over' : ''}`}
+                              onDragOver={(e) => {
+                                if (dragSubIdx === null) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                if (dragOverSubIdx !== idx) setDragOverSubIdx(idx);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverSubIdx === idx) setDragOverSubIdx(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (dragSubIdx !== null && dragSubIdx !== idx) {
+                                  reorderSubtasks(dragSubIdx, idx);
+                                }
+                                setDragSubIdx(null);
+                                setDragOverSubIdx(null);
+                              }}
                             >
+                              <span
+                                className="jira-subtask-drag-handle"
+                                draggable
+                                title="按住上下拖曳調整 Sub-task 順序"
+                                aria-label="拖曳排序"
+                                onDragStart={(e) => {
+                                  setDragSubIdx(idx);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', String(idx));
+                                }}
+                                onDragEnd={() => {
+                                  setDragSubIdx(null);
+                                  setDragOverSubIdx(null);
+                                }}
+                              >
+                                ⠿
+                              </span>
                               <input
                                 type="checkbox"
                                 checked={sub.done}
@@ -919,6 +995,7 @@ export const JiraView: React.FC<JiraViewProps> = ({
                                 type="text"
                                 className="jira-subtask-input"
                                 value={sub.title}
+                                placeholder="輸入 Sub-task 內容（直接編輯）"
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setEditableSubtasks((prev) =>

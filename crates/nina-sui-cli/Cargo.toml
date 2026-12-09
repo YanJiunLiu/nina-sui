@@ -21,6 +21,7 @@ thiserror.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 futures-core.workspace = true
+ring.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

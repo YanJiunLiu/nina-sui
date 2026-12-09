@@ -12,6 +12,7 @@ import type {
   StaticTreeResponse,
 } from '../types/companion';
 import type { SettingsTab } from './SettingsModal';
+import { RemoteFolderPickerModal } from './RemoteFolderPickerModal';
 import {
   FileTypeIcon,
   IconChevronDown,
@@ -141,6 +142,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [pendingDelete, setPendingDelete] = useState<StaticTreeNode | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshingRemoteId, setRefreshingRemoteId] = useState<string | null>(null);
+  const [remoteLayerPicker, setRemoteLayerPicker] = useState<
+    NonNullable<StaticTreeResponse['remoteSources']>[number] | null
+  >(null);
 
   // Batch delete state for local & remote brain / conversations
   const [batchGroup, setBatchGroup] = useState<string | null>(null);
@@ -223,7 +227,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     return filterTreeNodes(byGroup, search.trim());
   }, [roots, activeGroupFilter, search]);
 
-  const { systemSections, zdocSections, remoteSections, customSections } = useMemo(() => {
+  const { zdocSections, wikiSections, remoteSections, customSections } = useMemo(() => {
     const map = new Map<string, StaticTreeNode[]>();
     for (const root of filteredRoots) {
       const gid = root.groupId || 'custom-folders';
@@ -232,22 +236,23 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       map.set(gid, arr);
     }
 
-    const sys: Array<{ group: FolderGroup; roots: StaticTreeNode[] }> = [];
     const zdoc: Array<{ group: FolderGroup; roots: StaticTreeNode[] }> = [];
+    const wiki: Array<{ group: FolderGroup; roots: StaticTreeNode[] }> = [];
     const remote: Array<{ group: FolderGroup; roots: StaticTreeNode[] }> = [];
     const custom: Array<{ group: FolderGroup; roots: StaticTreeNode[] }> = [];
     const hasSearch = search.trim().length > 0;
 
     for (const grp of groups) {
+      if (grp.id === 'conversations' || grp.id === 'brain') continue;
       if (activeGroupFilter !== 'all' && grp.id !== activeGroupFilter) continue;
       const items = map.get(grp.id) ?? [];
       map.delete(grp.id);
       if (hasSearch && items.length === 0) continue;
 
-      if (grp.id === 'conversations' || grp.id === 'brain') {
-        sys.push({ group: grp, roots: items });
-      } else if (grp.id.startsWith('zdoc/')) {
+      if (grp.id === 'zdoc' || grp.id.startsWith('zdoc/')) {
         zdoc.push({ group: grp, roots: items });
+      } else if (grp.id === 'wiki-doc') {
+        wiki.push({ group: grp, roots: items });
       } else if (grp.id.startsWith('remote/')) {
         remote.push({ group: grp, roots: items });
       } else if (items.length > 0) {
@@ -256,8 +261,8 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     }
 
     return {
-      systemSections: sys,
       zdocSections: zdoc,
+      wikiSections: wiki,
       remoteSections: remote,
       customSections: custom,
     };
@@ -1036,19 +1041,33 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             </button>
           )}
           {isRemoteGroup && remoteMeta && (
-            <button
-              type="button"
-              className="tree-group-quick-add"
-              disabled={refreshingRemoteId === remoteMeta.id}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleRefreshRemoteSource(remoteMeta.id, remoteMeta.name);
-              }}
-              title={`重新同步遠端來源「${remoteMeta.name}」`}
-              aria-label={`重新同步 ${remoteMeta.name}`}
-            >
-              <IconRefresh size={11} />
-            </button>
+            <>
+              <button
+                type="button"
+                className="tree-group-quick-add"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRemoteLayerPicker(remoteMeta);
+                }}
+                title={`選擇「${remoteMeta.name}」要顯示的遠端資料夾層級（目前：${remoteMeta.remotePath}）`}
+                aria-label={`選擇 ${remoteMeta.name} 顯示資料夾層級`}
+              >
+                <IconFolderOpen size={11} />
+              </button>
+              <button
+                type="button"
+                className="tree-group-quick-add"
+                disabled={refreshingRemoteId === remoteMeta.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleRefreshRemoteSource(remoteMeta.id, remoteMeta.name);
+                }}
+                title={`重新掃描「${remoteMeta.name}」`}
+                aria-label={`重新掃描 ${remoteMeta.name}`}
+              >
+                <IconRefresh size={11} />
+              </button>
+            </>
           )}
         </div>
 
@@ -1124,265 +1143,15 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             ) : isZdocGroup && singleRootNode ? (
               <>{renderNode(singleRootNode, 0, true)}</>
             ) : isRemoteGroup && singleRootNode ? (
-              (() => {
-                const remoteChildren = singleRootNode.children ?? [];
-                const rConv = remoteChildren.find((c) => c.source === 'remote-conversations-root');
-                const rBrain = remoteChildren.find((c) => c.source === 'remote-brain-root');
-                const rZdoc = remoteChildren.find((c) => c.source === 'remote-zdoc-root');
-                const rOthers = remoteChildren.filter(
-                  (c) =>
-                    c.source !== 'remote-conversations-root' &&
-                    c.source !== 'remote-brain-root' &&
-                    c.source !== 'remote-zdoc-root'
-                );
-
-                const zdocDotColors = ['#2563eb', '#059669', '#d97706', '#db2777', '#7c3aed', '#0891b2'];
-                const rZdocFolders = (rZdoc?.children ?? []).filter((c) => c.kind === 'folder');
-                const rZdocLooseFiles = (rZdoc?.children ?? []).filter((c) => c.kind !== 'folder');
-
-                const renderRemoteSysSub = (
-                  subRoot: StaticTreeNode | undefined,
-                  label: string,
-                  iconKind: 'conv' | 'brain',
-                  color: string,
-                  emptyText: string
-                ) => {
-                  if (!subRoot) return null;
-                  const subKey = subRoot.path;
-                  const subItems = subRoot.children ?? [];
-                  const subCollapsed = !search.trim() && !!collapsedGroups[subKey];
-                  const inSubBatch = batchGroup === subKey;
-                  const selectedCnt = subItems.filter((r) => batchSelected[r.path]).length;
-                  const allSelected = subItems.length > 0 && selectedCnt === subItems.length;
-                  return (
-                    <div key={subKey} className="tree-group">
-                      <div
-                        className="tree-group-head"
-                        onClick={() =>
-                          setCollapsedGroups((p) => ({ ...p, [subKey]: !p[subKey] }))
-                        }
-                      >
-                        {subCollapsed ? (
-                          <IconChevronRight size={13} />
-                        ) : (
-                          <IconChevronDown size={13} />
-                        )}
-                        {iconKind === 'conv' ? (
-                          <IconMessage size={13} style={{ color, flexShrink: 0 }} />
-                        ) : (
-                          <IconSparkle size={13} style={{ color, flexShrink: 0 }} />
-                        )}
-                        <span className="tree-group-label">{label}</span>
-                        <span className="tree-group-cnt">{subItems.length}</span>
-                        {subItems.length > 0 && (
-                          <button
-                            type="button"
-                            className={`tree-group-batch-btn ${inSubBatch ? 'active' : ''}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (subCollapsed) {
-                                setCollapsedGroups((p) => ({ ...p, [subKey]: false }));
-                              }
-                              handleToggleBatchGroup(subKey);
-                            }}
-                            title={inSubBatch ? '結束批量刪除' : `批量刪除遠端 ${label}`}
-                          >
-                            <IconTrash size={11} />
-                            <span>{inSubBatch ? '完成' : '批量'}</span>
-                          </button>
-                        )}
-                      </div>
-                      {!subCollapsed && (
-                        <div>
-                          {inSubBatch && (
-                            <div className="tree-batch-bar" onClick={(e) => e.stopPropagation()}>
-                              <div className="tree-batch-row">
-                                <button
-                                  type="button"
-                                  className="btn-ghost btn-sm"
-                                  onClick={() => handleBatchSelectAll(subItems, !allSelected)}
-                                >
-                                  {allSelected ? '取消全選' : '全選'}
-                                </button>
-                                <span className="tree-batch-cnt">已選 {selectedCnt} 項</span>
-                                <button
-                                  type="button"
-                                  className="btn-danger btn-sm"
-                                  disabled={selectedCnt === 0 || batchDeleting}
-                                  onClick={() => setBatchConfirmOpen(true)}
-                                >
-                                  <IconTrash size={11} />
-                                  刪除 ({selectedCnt})
-                                </button>
-                              </div>
-                              {batchConfirmOpen && selectedCnt > 0 && (
-                                <div className="tree-batch-confirm">
-                                  <span>確定永久刪除遠端這 {selectedCnt} 個項目？</span>
-                                  <div className="tree-batch-confirm-btns">
-                                    <button
-                                      type="button"
-                                      className="btn-secondary btn-sm"
-                                      onClick={() => setBatchConfirmOpen(false)}
-                                      disabled={batchDeleting}
-                                    >
-                                      取消
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="btn-danger btn-sm"
-                                      onClick={handleConfirmBatchDelete}
-                                      disabled={batchDeleting}
-                                    >
-                                      {batchDeleting ? '刪除中...' : '確認刪除'}
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                          {subItems.length === 0 ? (
-                            <div className="tree-group-drop-hint">{emptyText}</div>
-                          ) : (
-                            subItems.map((item) => renderNode(item, 0, true, inSubBatch))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                };
-
-                return (
-                  <div className="tree-remote-structured">
-                    {renderRemoteSysSub(
-                      rConv,
-                      'conversations（對話紀錄）',
-                      'conv',
-                      '#0891b2',
-                      '尚無偵測到遠端對話紀錄'
-                    )}
-                    {renderRemoteSysSub(
-                      rBrain,
-                      'brain（產出文件）',
-                      'brain',
-                      '#7c3aed',
-                      '尚無偵測到遠端 Brain 產出文件'
-                    )}
-
-                    {rZdoc && (
-                      <>
-                        <div className="tree-zdoc-bar">
-                          <div className="tree-zdoc-bar-top">
-                            <span className="tree-zdoc-bar-title">zdoc 文件庫</span>
-                            <span className="tree-group-cnt">{rZdoc.fileCount}</span>
-                          </div>
-                          <div className="tree-zdoc-bar-grid">
-                            <button
-                              type="button"
-                              className="tree-zdoc-action-btn"
-                              onClick={() => openCreateForm('zdoc-group', rZdoc.path)}
-                              title="新增遠端 zdoc 類群（如 zdoc/A）"
-                            >
-                              <IconPlus size={12} />
-                              <span>新增類群</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="tree-zdoc-action-btn"
-                              onClick={() => {
-                                if (rZdocFolders.length === 0) {
-                                  onNotify('請先建立至少一個遠端 zdoc 類群（如 zdoc/A）再上傳檔案', true);
-                                  openCreateForm('zdoc-group', rZdoc.path);
-                                } else {
-                                  openCreateForm('upload', rZdocFolders[0].path);
-                                }
-                              }}
-                              title="上傳檔案或圖片至遠端 zdoc 類群"
-                            >
-                              <IconUpload size={12} />
-                              <span>上傳檔案</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {rZdocFolders.length === 0 && rZdocLooseFiles.length === 0 ? (
-                          <button
-                            type="button"
-                            className="tree-zdoc-empty-cta"
-                            onClick={() => openCreateForm('zdoc-group', rZdoc.path)}
-                          >
-                            <IconPlus size={14} />
-                            <span>新增第一個 zdoc 類群（如 zdoc/A）</span>
-                          </button>
-                        ) : (
-                          <>
-                            {rZdocFolders.map((grpFolder, idx) => {
-                              const grpKey = grpFolder.path;
-                              const grpCollapsed = !search.trim() && !!collapsedGroups[grpKey];
-                              const dotColor = zdocDotColors[idx % zdocDotColors.length];
-                              return (
-                                <div key={grpKey} className="tree-group">
-                                  <div
-                                    className="tree-group-head"
-                                    onClick={() =>
-                                      setCollapsedGroups((p) => ({ ...p, [grpKey]: !p[grpKey] }))
-                                    }
-                                  >
-                                    {grpCollapsed ? (
-                                      <IconChevronRight size={13} />
-                                    ) : (
-                                      <IconChevronDown size={13} />
-                                    )}
-                                    <span
-                                      className="group-dot"
-                                      style={{ backgroundColor: dotColor }}
-                                    />
-                                    <span className="tree-group-label">
-                                      zdoc/{grpFolder.name}
-                                    </span>
-                                    <span className="tree-group-cnt">{grpFolder.fileCount}</span>
-                                    <button
-                                      type="button"
-                                      className="tree-group-quick-add"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openCreateForm('file', grpFolder.path);
-                                      }}
-                                      title={`在 zdoc/${grpFolder.name} 新增檔案`}
-                                      aria-label={`在 zdoc/${grpFolder.name} 新增檔案`}
-                                    >
-                                      <IconPlus size={12} />
-                                    </button>
-                                  </div>
-                                  {!grpCollapsed && (
-                                    <div>{renderNode(grpFolder, 0, true)}</div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                            {rZdocLooseFiles.length > 0 && (
-                              <div className="tree-group">
-                                {rZdocLooseFiles.map((fileNode) => renderNode(fileNode, 0, false))}
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </>
-                    )}
-
-                    {rOthers.length > 0 && (
-                      <div className="tree-group" style={{ marginTop: 8 }}>
-                        <div className="tree-zdoc-bar">
-                          <div className="tree-zdoc-bar-top">
-                            <span className="tree-zdoc-bar-title">遠端其他目錄</span>
-                            <span className="tree-group-cnt">{rOthers.length}</span>
-                          </div>
-                        </div>
-                        {rOthers.map((child) => renderNode(child, 0, false))}
-                      </div>
-                    )}
+              <div className="tree-remote-structured">
+                {(singleRootNode.children ?? []).length === 0 ? (
+                  <div className="tree-group-drop-hint">
+                    此層目錄尚無檔案（點上方資料夾圖示可切換顯示層級）
                   </div>
-                );
-              })()
+                ) : (
+                  (singleRootNode.children ?? []).map((child) => renderNode(child, 0, false))
+                )}
+              </div>
             ) : (
               groupRoots.map((root) => renderNode(root, 0, true, batchGroup === group.id))
             )}
@@ -1397,7 +1166,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       {/* Layer 1: Header + Quick Actions */}
       <div className="sidebar-head">
         <div className="sidebar-title">
-          <span>知識目錄</span>
+          <span>目錄</span>
           <span className="sidebar-count">{tree?.totalFiles ?? 0}</span>
         </div>
         <div className="sidebar-head-actions">
@@ -1479,9 +1248,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </div>
       </div>
 
-      {/* Layer 2: Local / Remote Scope Switch + Compact Search + Group Filter */}
+      {/* Layer 2: local / remote Scope Switch + Compact Search + Group Filter */}
       <div className="sidebar-controls">
-        <div className="sidebar-scope-tabs" role="tablist" aria-label="知識目錄來源切換">
+        <div className="sidebar-scope-tabs" role="tablist" aria-label="目錄來源切換">
           <button
             type="button"
             role="tab"
@@ -1494,9 +1263,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               }
             }}
           >
-            <span>Local</span>
+            <span>local</span>
             <span className="sidebar-scope-cnt">
-              {groups.filter((g) => !g.id.startsWith('remote/')).length}
+              {groups.filter((g) => !g.id.startsWith('remote/') && g.id !== 'conversations' && g.id !== 'brain').length}
             </span>
           </button>
           <button
@@ -1511,7 +1280,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               }
             }}
           >
-            <span>遠端知識目錄</span>
+            <span>remote</span>
             <span className="sidebar-scope-cnt">
               {groups.filter((g) => g.id.startsWith('remote/')).length}
             </span>
@@ -1525,8 +1294,8 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             className="sidebar-search-input"
             placeholder={
               sidebarScope === 'local'
-                ? '篩選本機對話、產出或 zdoc...'
-                : '篩選遠端主機對話、產出或 zdoc...'
+                ? '篩選 local 目錄...'
+                : '篩選 remote 目錄...'
             }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -1552,13 +1321,13 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           >
             <option value="all">
               {sidebarScope === 'local'
-                ? `全部 Local 類群 (${groups.filter((g) => !g.id.startsWith('remote/')).length})`
-                : `全部遠端主機 (${groups.filter((g) => g.id.startsWith('remote/')).length})`}
+                ? `全部 local 目錄 (${groups.filter((g) => !g.id.startsWith('remote/') && g.id !== 'conversations' && g.id !== 'brain').length})`
+                : `全部 remote 主機 (${groups.filter((g) => g.id.startsWith('remote/')).length})`}
             </option>
             {groups
               .filter((grp) =>
                 sidebarScope === 'local'
-                  ? !grp.id.startsWith('remote/')
+                  ? !grp.id.startsWith('remote/') && grp.id !== 'conversations' && grp.id !== 'brain'
                   : grp.id.startsWith('remote/')
               )
               .map((grp) => (
@@ -1735,36 +1504,33 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </form>
       ) : null}
 
-      {/* Layer 3: Split View — Local vs 遠端知識目錄 */}
+      {/* Layer 3: Split View — local vs remote */}
       <div
         className="tree-scroll"
         onScroll={() => setHoverTip(null)}
         onMouseLeave={() => setHoverTip(null)}
       >
         {loading && roots.length === 0 ? (
-          <div className="tree-empty">正在串聯 ~/.gemini/antigravity...</div>
+          <div className="tree-empty">載入目錄中...</div>
         ) : sidebarScope === 'local' ? (
           <>
-            {/* Fixed System Groups: conversations & brain */}
-            {systemSections.map(({ group, roots: groupRoots }) =>
-              renderGroupSection(group, groupRoots, 'system')
-            )}
-
-            {/* zdoc Section Divider + Clean Action Bar (Drive button moved to Topbar) */}
-            {(activeGroupFilter === 'all' || activeGroupFilter.startsWith('zdoc/')) && (
+            {/* Google Drive 同步目錄：zdoc 文件庫 */}
+            {(activeGroupFilter === 'all' ||
+              activeGroupFilter === 'zdoc' ||
+              activeGroupFilter.startsWith('zdoc/')) && (
               <div className="tree-zdoc-bar">
                 <div className="tree-zdoc-bar-top">
-                  <span className="tree-zdoc-bar-title">zdoc 文件庫</span>
+                  <span className="tree-zdoc-bar-title">Google Drive 同步目錄（zdoc）</span>
                 </div>
                 <div className="tree-zdoc-bar-grid">
                   <button
                     type="button"
                     className="tree-zdoc-action-btn"
                     onClick={() => openCreateForm('zdoc-group')}
-                    title="新增 zdoc 類群（如 zdoc/A）"
+                    title="新增 zdoc 資料夾"
                   >
                     <IconPlus size={12} />
-                    <span>新增類群</span>
+                    <span>新增資料夾</span>
                   </button>
                   <button
                     type="button"
@@ -1788,12 +1554,17 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
                 onClick={() => openCreateForm('zdoc-group')}
               >
                 <IconPlus size={14} />
-                <span>新增第一個 zdoc 類群（如 zdoc/A）</span>
+                <span>新增資料夾或點右上 Drive 同步還原</span>
               </button>
             ) : (
               zdocSections.map(({ group, roots: groupRoots }) =>
                 renderGroupSection(group, groupRoots, 'zdoc')
               )
+            )}
+
+            {/* Google Drive 同步目錄：wiki-doc 知識庫 */}
+            {wikiSections.map(({ group, roots: groupRoots }) =>
+              renderGroupSection(group, groupRoots, 'zdoc')
             )}
 
             {/* Extra Custom Mounted Folders (if any) */}
@@ -1803,18 +1574,18 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           </>
         ) : (
           <>
-            {/* Remote Connected Knowledge Directories Tab */}
+            {/* remote SSH 目錄 */}
             <div className="tree-zdoc-bar" style={{ marginTop: 2 }}>
               <div className="tree-zdoc-bar-top">
-                <span className="tree-zdoc-bar-title">SSH 遠端主機</span>
+                <span className="tree-zdoc-bar-title">remote (SSH)</span>
                 <button
                   type="button"
                   className="tree-zdoc-mini-btn"
                   onClick={() => onOpenSettings('remote')}
-                  title="管理或新增 SSH 遠端電腦知識目錄"
+                  title="管理或新增 remote SSH 連線"
                 >
                   <IconGlobe size={11} />
-                  <span>SSH 連線</span>
+                  <span>設定連線</span>
                 </button>
               </div>
             </div>
@@ -1826,7 +1597,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
                 onClick={() => onOpenSettings('remote')}
               >
                 <IconGlobe size={13} />
-                <span>透過 SSH 連線遠端電腦知識目錄</span>
+                <span>新增 remote SSH 連線</span>
               </button>
             ) : (
               remoteSections.map(({ group, roots: groupRoots }) =>
@@ -1837,26 +1608,69 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         )}
       </div>
 
-      {/* Footer: Connected ANTIGRAVITY_HOME Path */}
+      {/* Footer: Unified Local Sync Root (<repo_root>/nina-sui-data) */}
       <div className="sidebar-foot">
         <button
           type="button"
           className="sidebar-foot-btn"
-          onClick={() => onOpenSettings('antigravity')}
-          title={`Antigravity 目錄：${tree?.antigravityHome || '~/.gemini/antigravity'}\nzdoc 路徑：${tree?.zdocRoot || '~/.gemini/antigravity/zdoc'}`}
+          onClick={() => onOpenSettings(tree?.antigravityConnected ? 'antigravity' : 'google')}
+          title={`統一本地同步目錄（1:1 對應 Google Drive nina-sui/）：${tree?.unifiedDataRoot || tree?.zdocRoot || 'nina-sui-data'}`}
         >
           <div className="sidebar-foot-top">
-            <span
-              className={`status-dot ${tree?.antigravityConnected ? 'done' : 'idle'}`}
-            />
-            <span className="sidebar-foot-label">ANTIGRAVITY_HOME</span>
+            <span className="status-dot done" />
+            <span className="sidebar-foot-label">LOCAL SYNC ROOT</span>
             <IconSettings size={13} />
           </div>
           <div className="sidebar-foot-fullpath">
-            {tree?.antigravityHome || '~/.gemini/antigravity'}
+            {tree?.unifiedDataRoot || tree?.zdocRoot || 'nina-sui-data'}
           </div>
         </button>
       </div>
+
+      {/* Windowed Remote Folder Layer Picker right from Sidebar */}
+      <RemoteFolderPickerModal
+        open={remoteLayerPicker !== null}
+        target={
+          remoteLayerPicker
+            ? {
+                sourceId: remoteLayerPicker.id,
+                host: remoteLayerPicker.host,
+                port: remoteLayerPicker.port,
+                username: remoteLayerPicker.username,
+                identityFile: remoteLayerPicker.identityFile,
+                initialPath: remoteLayerPicker.remotePath,
+                title: `切換「${remoteLayerPicker.name}」顯示資料夾層級`,
+              }
+            : null
+        }
+        onCancel={() => setRemoteLayerPicker(null)}
+        onSelect={async (pickedPath) => {
+          if (!remoteLayerPicker) return;
+          const target = remoteLayerPicker;
+          setRemoteLayerPicker(null);
+          try {
+            const res = await fetch(`/api/remote-sources/${encodeURIComponent(target.id)}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: target.id,
+                name: target.name,
+                host: target.host,
+                port: target.port || 22,
+                username: target.username,
+                remotePath: pickedPath,
+                identityFile: target.identityFile,
+                enabled: target.enabled,
+              }),
+            });
+            if (!res.ok) throw new Error(await readErrorMessage(res, `HTTP ${res.status}`));
+            onNotify(`已切換「${target.name}」顯示目錄為 ${pickedPath}`);
+            onRefresh();
+          } catch (err) {
+            onNotify(err instanceof Error ? `切換遠端目錄失敗：${err.message}` : '切換失敗', true);
+          }
+        }}
+      />
 
       {/* Instant Full-String Hover Tooltip */}
       {hoverTip && (

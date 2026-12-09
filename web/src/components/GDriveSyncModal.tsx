@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   GDriveSyncPlan,
+  GoogleAuthStatusPublic,
+  GoogleDriveSyncProgress,
   McpInstallStatus,
   McpSyncRunResult,
   WikiTemplatesResponse,
@@ -19,8 +21,11 @@ import {
 
 interface GDriveSyncModalProps {
   open: boolean;
+  googleAuth?: GoogleAuthStatusPublic | null;
+  onOpenGoogleSettings?: () => void;
   onClose: () => void;
   onPlanUpdated?: (plan: GDriveSyncPlan) => void;
+  onSyncedOrRestored?: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -38,8 +43,11 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
   open,
+  googleAuth,
+  onOpenGoogleSettings,
   onClose,
   onPlanUpdated,
+  onSyncedOrRestored,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'mirror' | 'wiki'>('mirror');
@@ -54,11 +62,47 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
   const [syncingWiki, setSyncingWiki] = useState(false);
   const [pullingInbox, setPullingInbox] = useState(false);
   const [installingMcp, setInstallingMcp] = useState(false);
+  const [driveProgress, setDriveProgress] = useState<GoogleDriveSyncProgress | null>(null);
+  const progressPollRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-  const [remoteName, setRemoteName] = useState('zdoc');
+  const [remoteName, setRemoteName] = useState('nina-sui');
   const [remoteId, setRemoteId] = useState('');
+
+  const anyDriveRunning = syncingDrive || restoringDrive || syncingWiki || pullingInbox;
+  const googleSignedIn = Boolean(googleAuth?.signedIn);
+  const canUseDrive = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.drive);
+
+  useEffect(() => {
+    if (!open || !anyDriveRunning) {
+      if (progressPollRef.current) {
+        window.clearInterval(progressPollRef.current);
+        progressPollRef.current = null;
+      }
+      return;
+    }
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/gdrive/sync/progress');
+        if (res.ok) {
+          setDriveProgress(await res.json());
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void poll();
+    progressPollRef.current = window.setInterval(() => {
+      void poll();
+    }, 350);
+    return () => {
+      if (progressPollRef.current) {
+        window.clearInterval(progressPollRef.current);
+        progressPollRef.current = null;
+      }
+    };
+  }, [open, anyDriveRunning]);
 
   const loadPlan = useCallback(
     async (groupsFilter?: string[]) => {
@@ -222,6 +266,7 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
     }
     if (shouldReload) {
       void loadPlan(selectedGroups);
+      onSyncedOrRestored?.();
     }
   };
 
@@ -258,10 +303,11 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
         setError(msg);
         onNotify(msg, true);
       } else {
-        const msg = data.message || '已從 Google Drive 一鍵還原完成，建議重新整理畫面載入最新資料';
+        const msg = data.message || '已從 Google Drive 一鍵還原完成';
         setSyncNotice(msg);
         onNotify(msg);
         void loadPlan(selectedGroups);
+        onSyncedOrRestored?.();
       }
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
@@ -432,6 +478,57 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {/* 嚴格 Google 登入與 Drive 權限鎖定閘門 */}
+          {!canUseDrive ? (
+            <div className="google-lock-box" style={{ margin: '12px 0' }}>
+              <strong>
+                {googleSignedIn
+                  ? '🔒 尚未授權 Google Drive 官方權限'
+                  : '🔒 Google Drive 同步與跨端 Wiki-Doc 功能已鎖定'}
+              </strong>
+              <p>
+                {googleSignedIn
+                  ? '同步 nina-sui/{zdoc, wiki-doc, schema} 至雲端需要「Google Drive」官方 Scope，請前往設定勾選並重新授權。'
+                  : 'nina-sui 已解耦 Antigravity，需先登入您的 Google 帳號才可啟用 Google Drive 備份（zdoc ＋ wiki-doc ＋ 骨幹 schema）與換機還原。'}
+              </p>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => {
+                  onClose();
+                  onOpenGoogleSettings?.();
+                }}
+              >
+                前往設定登入 Google / 更新權限
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Live Progress Bar whenever Drive Sync / Restore / Wiki Pull is running */}
+              {anyDriveRunning && (
+                <div className="nina-live-progress-card" role="status" aria-live="polite" style={{ marginBottom: 12 }}>
+                  <div className="nina-live-progress-head">
+                    <strong>
+                      {driveProgress?.stage || '正在連線 Google Drive 執行同步…'}
+                      {driveProgress?.currentItem ? ` · ${driveProgress.currentItem}` : ''}
+                    </strong>
+                    <span className="mono">
+                      {driveProgress?.percent ?? 10}% ·{' '}
+                      {driveProgress && driveProgress.totalCount > 0
+                        ? `${driveProgress.completedCount}/${driveProgress.totalCount} · `
+                        : ''}
+                      已耗時 {driveProgress?.elapsedSecs ?? 0}s
+                    </span>
+                  </div>
+                  <div className="nina-live-progress-track">
+                    <div
+                      className="nina-live-progress-fill"
+                      style={{ width: `${Math.max(8, driveProgress?.percent ?? 12)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
           {error && <div className="set-alert err">{error}</div>}
           {syncNotice && <div className="set-alert ok">{syncNotice}</div>}
 
@@ -477,11 +574,11 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
 
               {/* Remote Target Config */}
               <form className="set-card" onSubmit={handleSaveConfig}>
-                <div className="set-card-title">Google Drive 目標位置</div>
+                <div className="set-card-title">統一同步目錄（1:1 對應 Google Drive nina-sui/）</div>
                 <p className="set-help">
-                  本地 zdoc 路徑：<code>{plan?.zdocRoot || '~/.gemini/antigravity/zdoc'}</code>
+                  包含 <code>zdoc/</code>、<code>wiki-doc/</code>、<code>schema/</code> 與端到端加密 <code>vault/secrets.vault.enc</code>
                   {plan?.lastSyncedAt && (
-                    <> · 上次手動同步：{formatShortTime(plan.lastSyncedAt)}</>
+                    <> · 上次同步：{formatShortTime(plan.lastSyncedAt)}</>
                   )}
                 </p>
 
@@ -791,16 +888,20 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
               </div>
             </>
           )}
+            </>
+          )}
         </div>
 
         <footer className="modal-foot">
           <div className="modal-foot-path">
-            {activeTab === 'mirror'
-              ? '單檔快照＋400ms 平滑節流 · 雲端多餘項目僅移至可復原垃圾桶'
-              : 'Append-Only 跨端協作 · 零機敏資料外洩'}
+            {!canUseDrive
+              ? '🔒 請先登入 Google 帳號並授權 Google Drive 權限'
+              : activeTab === 'mirror'
+                ? '統一同步 nina-sui/{zdoc, wiki-doc, schema} · 嚴格排除 PAT／Secret'
+                : '跨端同帳號 Gemini 共享 wiki-doc · 零機敏資料外洩'}
           </div>
           <div className="modal-foot-actions">
-            {activeTab === 'mirror' && plan && (
+            {canUseDrive && activeTab === 'mirror' && plan && (
               <>
                 <button
                   type="button"
@@ -836,7 +937,7 @@ export const GDriveSyncModal: React.FC<GDriveSyncModalProps> = ({
                 </button>
               </>
             )}
-            {activeTab === 'wiki' && (
+            {canUseDrive && activeTab === 'wiki' && (
               <button
                 type="button"
                 className="btn-primary"

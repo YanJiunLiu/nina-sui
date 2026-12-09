@@ -6,6 +6,7 @@ import type {
 } from '../types/companion';
 import { formatShortTime } from '../utils/markdown';
 import { FolderPickerModal } from './FolderPickerModal';
+import { RemoteFolderPickerModal } from './RemoteFolderPickerModal';
 import {
   IconCheck,
   IconEdit,
@@ -27,7 +28,7 @@ function emptyDraft(): RemoteSourceInput {
     host: '',
     port: 22,
     username: null,
-    remotePath: '~/.gemini/antigravity',
+    remotePath: '~',
     identityFile: null,
     enabled: true,
   };
@@ -58,6 +59,7 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<RemoteConnectionTestResult | null>(null);
   const [keyPickerOpen, setKeyPickerOpen] = useState(false);
+  const [remoteDirPickerOpen, setRemoteDirPickerOpen] = useState(false);
 
   const loadSources = useCallback(async () => {
     setLoading(true);
@@ -246,7 +248,7 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
           }}
         >
           <div className="set-card-title" style={{ marginBottom: 0 }}>
-            已連線的 SSH 遠端電腦 ({sources.length})
+            SSH 遠端主機 ({sources.length})
           </div>
           <button
             type="button"
@@ -255,19 +257,16 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
             disabled={loading}
           >
             <IconRefresh size={12} />
-            重新載入
+            重整
           </button>
         </div>
-        <p className="set-help">
-          可同時加入多台遠端電腦的 Antigravity 目錄（預設 <code>~/.gemini/antigravity</code>），透過 OpenSSH 比照本機完整呈現 <code>conversations</code>、<code>brain</code> 與 <code>zdoc</code> 文件庫（若無 <code>zdoc</code> 自動建立），並支援新增、編輯、上傳與刪除。
-        </p>
 
         {loading && sources.length === 0 ? (
-          <div className="set-help">載入 SSH 遠端主機清單中...</div>
+          <div className="set-help">載入中...</div>
         ) : sources.length === 0 ? (
           <div className="remote-empty-box">
             <IconGlobe size={18} />
-            <span>尚未加入任何 SSH 遠端電腦，請於下方填寫主機與目錄路徑建立連線。</span>
+            <span>尚無 SSH 遠端連線</span>
           </div>
         ) : (
           <div className="remote-source-list">
@@ -362,27 +361,23 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
           }}
         >
           <div className="set-card-title" style={{ marginBottom: 0 }}>
-            {editingId ? `編輯 SSH 遠端連線（${editingId}）` : '新增 SSH 遠端目錄連線'}
+            {editingId ? `編輯（${editingId}）` : '新增 SSH 遠端目錄'}
           </div>
           {editingId && (
             <button type="button" className="btn-ghost btn-sm" onClick={handleResetForm}>
               <IconX size={12} />
-              取消編輯
+              取消
             </button>
           )}
         </div>
 
-        <p className="set-help" style={{ marginBottom: 10 }}>
-          使用系統 OpenSSH（<code>BatchMode=yes</code>）以金鑰免密碼登入遠端電腦；請先確認本機已設定 SSH 金鑰（例如 <code>ssh-copy-id user@host</code>）或已加入 <code>~/.ssh/config</code>。
-        </p>
-
         <div className="remote-form-grid">
           <div className="set-field">
-            <label className="set-label">顯示名稱 *</label>
+            <label className="set-label">名稱 *</label>
             <input
               type="text"
               className="ui-input sm"
-              placeholder="例如：公司 Linux 伺服器、家用 Mac mini"
+              placeholder="例如：Linux Server"
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               required
@@ -390,11 +385,11 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
           </div>
 
           <div className="set-field">
-            <label className="set-label">遠端主機（Host / IP / SSH 別名）*</label>
+            <label className="set-label">主機（Host / IP）*</label>
             <input
               type="text"
               className="ui-input sm mono"
-              placeholder="例如：192.168.1.50、dev.company.com 或 ssh-alias"
+              placeholder="192.168.1.50 或 ssh-alias"
               value={draft.host}
               onChange={(e) => setDraft({ ...draft, host: e.target.value })}
               required
@@ -402,18 +397,18 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
           </div>
 
           <div className="set-field">
-            <label className="set-label">SSH 登入帳號（選填）</label>
+            <label className="set-label">帳號（選填）</label>
             <input
               type="text"
               className="ui-input sm mono"
-              placeholder="留空依 ~/.ssh/config 或目前使用者"
+              placeholder="選填"
               value={draft.username ?? ''}
               onChange={(e) => setDraft({ ...draft, username: e.target.value || null })}
             />
           </div>
 
           <div className="set-field">
-            <label className="set-label">SSH 連接埠（Port）</label>
+            <label className="set-label">Port</label>
             <input
               type="number"
               min={1}
@@ -429,25 +424,37 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
             />
           </div>
 
-          <div className="set-field">
-            <label className="set-label">遠端知識目錄路徑 *</label>
-            <input
-              type="text"
-              className="ui-input sm mono"
-              placeholder="例如：~/.gemini/antigravity/zdoc 或 /srv/docs"
-              value={draft.remotePath}
-              onChange={(e) => setDraft({ ...draft, remotePath: e.target.value })}
-              required
-            />
-          </div>
-
           <div className="set-field remote-field-full">
-            <label className="set-label">SSH 私鑰路徑（IdentityFile，選填）</label>
+            <label className="set-label">顯示資料夾層級 *</label>
             <div className="set-path-picker-row">
               <input
                 type="text"
                 className="ui-input sm mono"
-                placeholder="留空自動使用 ssh-agent，或點擊右側瀏覽選取 ~/.ssh/id_ed25519"
+                placeholder="~ 或點擊右側視窗選擇資料夾"
+                value={draft.remotePath}
+                onChange={(e) => setDraft({ ...draft, remotePath: e.target.value })}
+                required
+              />
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={!draft.host.trim()}
+                onClick={() => setRemoteDirPickerOpen(true)}
+                title={draft.host.trim() ? '開啟遠端資料夾瀏覽視窗' : '請先填寫主機 Host / IP'}
+              >
+                <IconFolderOpen size={13} />
+                瀏覽遠端資料夾
+              </button>
+            </div>
+          </div>
+
+          <div className="set-field remote-field-full">
+            <label className="set-label">SSH 私鑰（選填）</label>
+            <div className="set-path-picker-row">
+              <input
+                type="text"
+                className="ui-input sm mono"
+                placeholder="留空自動使用 ssh-agent"
                 value={draft.identityFile ?? ''}
                 onChange={(e) => setDraft({ ...draft, identityFile: e.target.value || null })}
                 title={draft.identityFile ?? ''}
@@ -458,7 +465,7 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
                 onClick={() => setKeyPickerOpen(true)}
               >
                 <IconFolderOpen size={13} />
-                瀏覽選擇
+                選擇私鑰
               </button>
               {draft.identityFile && (
                 <button
@@ -502,13 +509,36 @@ export const RemoteSourcesTab: React.FC<RemoteSourcesTabProps> = ({ onChanged })
       <FolderPickerModal
         open={keyPickerOpen}
         mode="file"
-        title="選擇 SSH 私鑰檔案（IdentityFile）"
+        title="選擇 SSH 私鑰檔案"
         initialPath={draft.identityFile || '~/.ssh'}
         initialShowHidden={true}
         onCancel={() => setKeyPickerOpen(false)}
         onSelect={(pickedFile) => {
           setDraft((curr) => ({ ...curr, identityFile: pickedFile }));
           setKeyPickerOpen(false);
+        }}
+      />
+
+      {/* Visual Remote SSH Folder Layer Picker Modal */}
+      <RemoteFolderPickerModal
+        open={remoteDirPickerOpen}
+        target={
+          remoteDirPickerOpen
+            ? {
+                sourceId: editingId || undefined,
+                host: draft.host.trim(),
+                port: draft.port || 22,
+                username: draft.username,
+                identityFile: draft.identityFile,
+                initialPath: draft.remotePath || '~',
+                title: `選擇遠端目錄層級（${draft.host || editingId}）`,
+              }
+            : null
+        }
+        onCancel={() => setRemoteDirPickerOpen(false)}
+        onSelect={(pickedPath) => {
+          setDraft((curr) => ({ ...curr, remotePath: pickedPath }));
+          setRemoteDirPickerOpen(false);
         }}
       />
     </>

@@ -142,58 +142,32 @@ fn test_fixed_groups_conversations_brain_and_zdoc() {
     fs::write(zdoc_a.join("sub/intro.md"), "# 導論\n子資料夾內容").unwrap();
     fs::write(zdoc_b.join("metrics.json"), r#"{"ok": true}"#).unwrap();
 
+    // 4. 建立 wiki-doc（模擬 Google Drive 同步下來的共享知識庫）
+    let wiki_dir = root.join(".nina-sui/wiki/gitlab");
+    fs::create_dir_all(&wiki_dir).unwrap();
+    fs::write(wiki_dir.join("00-GITLAB-INDEX.md"), "# GitLab Wiki").unwrap();
+
     let store = StaticStore::new(root.to_path_buf(), Some(agy_home), None);
 
     let tree = store.build_tree();
     assert!(tree.antigravity_connected);
     assert_eq!(tree.zdoc_groups, vec!["zdoc/A", "zdoc/B"]);
-    assert_eq!(tree.groups[0].id, "conversations");
-    assert_eq!(tree.groups[1].id, "brain");
-    assert_eq!(tree.groups[2].id, "zdoc/A");
-    assert_eq!(tree.groups[3].id, "zdoc/B");
+    // conversations 與 brain 已從 local 目錄移除，改為直接顯示 Google Drive 同步的 zdoc 與 wiki-doc
+    assert!(!tree.groups.iter().any(|g| g.id == "conversations" || g.id == "brain"));
+    assert_eq!(tree.groups[0].id, "zdoc/A");
+    assert_eq!(tree.groups[1].id, "zdoc/B");
+    assert!(tree.groups.iter().any(|g| g.id == "wiki-doc"));
 
-    // 驗證 brain 完整列出兩個資料夾，且名稱為真實資料夾 UUID（不與 conversations 重複）
-    let brain_nodes: Vec<_> = tree
-        .roots
-        .iter()
-        .filter(|r| r.group_id.as_deref() == Some("brain"))
-        .collect();
-    assert_eq!(brain_nodes.len(), 2);
-    assert!(brain_nodes
-        .iter()
-        .any(|n| n.name == "33564c02-1111-2222-3333-444444444444" && n.deletable));
-    assert!(brain_nodes
-        .iter()
-        .any(|n| n.name == "99990000-eeee-ffff-0000-111111111111" && n.deletable));
+    let wiki_doc = store.read_file("wiki-doc/gitlab/00-GITLAB-INDEX.md").unwrap();
+    assert_eq!(wiki_doc.name, "00-GITLAB-INDEX.md");
+    assert!(wiki_doc.content.unwrap().contains("GitLab Wiki"));
 
-    // 驗證 conversations 虛擬文件可直接讀取且可刪除
-    let conv_node = tree
-        .roots
-        .iter()
-        .find(|r| r.group_id.as_deref() == Some("conversations"))
-        .unwrap();
-    assert!(conv_node.deletable);
-
-    let conv_doc = store.read_file("conversations/33564c02.md").unwrap();
-    assert_eq!(conv_doc.source, "conversation");
-    assert_eq!(conv_doc.file_type, "markdown");
-    assert!(!conv_doc.editable);
-    assert!(conv_doc.content.unwrap().contains("分析 Rust 記憶體所有權模型"));
-
-    // 驗證 brain 產出檔可讀取（且相容舊版 antigravity-brain/ 前綴）
-    let brain_doc = store.read_file("brain/33564c02/plan.md").unwrap();
-    assert_eq!(brain_doc.source, "antigravity");
-    let legacy_doc = store.read_file("antigravity-brain/33564c02/plan.md").unwrap();
-    assert_eq!(legacy_doc.name, "plan.md");
-
-    // 驗證書本目錄（章順序：conversations -> brain (2個) -> zdoc/A -> zdoc/B）
+    // 驗證書本目錄（不再含 conversations / brain，依序顯示 zdoc/A -> zdoc/B -> wiki-doc）
     let outline = store.build_outline();
-    assert_eq!(outline.chapters.len(), 5);
-    assert_eq!(outline.chapters[0].group_id, "conversations");
-    assert_eq!(outline.chapters[1].group_id, "brain");
-    assert_eq!(outline.chapters[2].group_id, "brain");
-    assert_eq!(outline.chapters[3].group_id, "zdoc/A");
-    assert_eq!(outline.chapters[4].group_id, "zdoc/B");
+    assert_eq!(outline.chapters.len(), 3);
+    assert_eq!(outline.chapters[0].group_id, "zdoc/A");
+    assert_eq!(outline.chapters[1].group_id, "zdoc/B");
+    assert_eq!(outline.chapters[2].group_id, "wiki-doc");
 }
 
 /// 測試 4：zdoc 類群建立、讀寫、重命名、刪除、歸檔 copy_to_zdoc 與路徑安全防護
@@ -229,7 +203,7 @@ fn test_zdoc_crud_copy_and_security() {
     // 2. 手動建立 zdoc/A 類群與檔案
     let created_grp = store.create_folder("A", Some("zdoc"), None).unwrap();
     assert_eq!(created_grp.path, "zdoc/A");
-    assert!(agy_home.join("zdoc/A").is_dir());
+    assert!(store.zdoc_root().join("A").is_dir());
 
     let create_file = store
         .create_file("zdoc/A/rust.md", "# Rust 記憶體模型\n\nOwnership 與 Borrowing。\n")
@@ -256,35 +230,14 @@ fn test_zdoc_crud_copy_and_security() {
     let rn = store.rename_entry("zdoc/A/rust.md", "ownership.md").unwrap();
     assert_eq!(rn.new_path, "zdoc/A/ownership.md");
 
-    // 4. 從 brain 與 conversations 複製歸檔至 zdoc/B
-    let copied_brain = store
-        .copy_to_zdoc("brain/abcd1234/report.md", "zdoc/B", None)
+    // 4. 從 zdoc/A 複製歸檔至 zdoc/B
+    let copied_zdoc = store
+        .copy_to_zdoc("zdoc/A/ownership.md", "zdoc/B", Some("copied-ownership.md"))
         .unwrap();
-    assert_eq!(copied_brain.target_path, "zdoc/B/report.md");
-    assert!(agy_home.join("zdoc/B/report.md").is_file());
+    assert_eq!(copied_zdoc.target_path, "zdoc/B/copied-ownership.md");
+    assert!(store.zdoc_root().join("B/copied-ownership.md").is_file());
 
-    let copied_conv = store
-        .copy_to_zdoc("conversations/abcd1234.md", "zdoc/B", Some("chat-log.md"))
-        .unwrap();
-    assert_eq!(copied_conv.target_path, "zdoc/B/chat-log.md");
-    assert!(agy_home.join("zdoc/B/chat-log.md").is_file());
-
-    // 5. 刪除 conversations 對話紀錄（應保留 brain 產出檔 report.md）
-    fs::create_dir_all(agy_home.join("conversations")).unwrap();
-    let pb_file = agy_home.join("conversations/abcd1234-ef00-1111-2222-333333333333.pb");
-    fs::write(&pb_file, b"pb-bytes").unwrap();
-    let del_conv = store.delete_entry("conversations/abcd1234.md").unwrap();
-    assert!(del_conv.ok);
-    assert!(!pb_file.exists());
-    assert!(!conv_dir.join(".system_generated").exists());
-    assert!(conv_dir.join("report.md").is_file());
-
-    // 6. 刪除 brain 資料夾（應移除整個 brain/<conv_id> 目錄）
-    let del_brain = store.delete_entry("brain/abcd1234").unwrap();
-    assert!(del_brain.ok);
-    assert!(!conv_dir.exists());
-
-    // 7. 刪除 zdoc 檔案
+    // 5. 刪除 zdoc 檔案
     let del = store.delete_entry("zdoc/A/ownership.md").unwrap();
     assert!(del.ok);
 
@@ -1020,22 +973,11 @@ async fn test_gcal_batch_delete_gdrive_auth_and_token_quota_http() {
     .await;
     assert_eq!(status, 404);
 
-    // 4. 透過 /api/static/tree 取得實際虛擬路徑並批量刪除 brain 與 conversations（並確認禁止刪除 zdoc）
+    // 4. 透過 /api/static/tree 驗證不再出現 brain 與 conversations，且 batch-delete 禁止刪除 zdoc
     let (status, tree) = send_json(&mut app, Method::GET, "/api/static/tree", None).await;
     assert_eq!(status, 200);
     let roots = tree["roots"].as_array().unwrap();
-    let brain_path = roots
-        .iter()
-        .find(|n| n["groupId"] == "brain" && n["name"] == "conv-b")
-        .and_then(|n| n["path"].as_str())
-        .unwrap()
-        .to_string();
-    let conv_path = roots
-        .iter()
-        .find(|n| n["groupId"] == "conversations")
-        .and_then(|n| n["path"].as_str())
-        .unwrap()
-        .to_string();
+    assert!(!roots.iter().any(|n| n["groupId"] == "brain" || n["groupId"] == "conversations"));
 
     let (status, batch_res) = send_json(
         &mut app,
@@ -1043,18 +985,14 @@ async fn test_gcal_batch_delete_gdrive_auth_and_token_quota_http() {
         "/api/static/batch-delete",
         Some(json!({
             "paths": [
-                brain_path,
-                conv_path,
                 "zdoc/should-be-blocked"
             ]
         })),
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(batch_res["deletedCount"], 2);
+    assert_eq!(batch_res["deletedCount"], 0);
     assert_eq!(batch_res["failedCount"], 1);
-    assert!(!agy.join("brain/conv-b").exists());
-    assert!(!agy.join("conversations/conv-a.pb").exists());
 }
 
 
@@ -1182,18 +1120,31 @@ async fn test_ssh_remote_sources_end_to_end() {
     assert!(test_ok.ok, "SSH test failed: {}", test_ok.message);
     assert_eq!(test_ok.file_count, 2); // intro.md + arch.png (.git/config excluded)
 
-    // 4. 並行掃描多台 SSH 主機目錄（驗證自動建立 zdoc 並呈現 conversations / brain / zdoc 架構）
+    // 4. 並行掃描多台 SSH 主機目錄（純粹呈現使用者選定的目錄層級，不再出現 conversations / brain）
     let bundle = mgr.fetch_tree_bundle(true).await;
     assert_eq!(bundle.groups.len(), 2);
     assert_eq!(bundle.roots.len(), 2);
     assert_eq!(bundle.total_files, 3); // 2 from Alpha + 1 from Beta
     assert!(bundle.sources.iter().all(|s| s.connected));
-    assert!(remote_host_a.join("zdoc").is_dir());
-    assert!(remote_host_b.join("zdoc").is_dir());
     let alpha_root = &bundle.roots[0];
-    assert!(alpha_root.children.iter().any(|c| c.source == "remote-conversations-root"));
-    assert!(alpha_root.children.iter().any(|c| c.source == "remote-brain-root"));
-    assert!(alpha_root.children.iter().any(|c| c.source == "remote-zdoc-root"));
+    assert!(!alpha_root.children.iter().any(|c| c.name == "conversations" || c.name == "brain"));
+    assert!(alpha_root.children.iter().any(|c| c.name == "guides"));
+
+    // 4b. 驗證 SSH 遠端目錄視窗化瀏覽 browse_remote_dir
+    let browsed = mgr
+        .browse_remote_dir(nina_sui_cli::remote_sources::RemoteBrowseRequest {
+            source_id: Some(s1.id.clone()),
+            host: None,
+            port: 22,
+            username: None,
+            identity_file: None,
+            path: None,
+            show_hidden: false,
+        })
+        .await
+        .unwrap();
+    assert!(browsed.entries.iter().any(|e| e.name == "guides"));
+    assert!(!browsed.entries.iter().any(|e| e.name == "conversations" || e.name == "brain"));
 
     // 5. 讀取遠端 Markdown（含空白檔名）與遠端 PNG 二進位圖片（支援可編輯）
     let f_md = mgr
@@ -1218,7 +1169,8 @@ async fn test_ssh_remote_sources_end_to_end() {
     assert_eq!(mime, "image/png");
     assert_eq!(fname, "arch.png");
 
-    // 5b. 遠端 SSH 完整新增／編輯／上傳／重命名／刪除與批量刪除（比照 Local）
+    // 5b. 遠端 SSH 完整新增／編輯／上傳／重命名／刪除（在選定目錄底下操作）
+    fs::create_dir_all(remote_host_a.join("zdoc")).unwrap();
     let created_dir = mgr
         .create_folder("notes", &format!("remote/{}/zdoc", s1.id))
         .await
@@ -1382,44 +1334,28 @@ CMD="$2"
     let bundle = mgr.fetch_tree_bundle(true).await;
     assert_eq!(bundle.roots.len(), 1);
     let r = &bundle.roots[0];
+    // 遠端已徹底移除 conversations 與 brain，保留使用者選定目錄下的一般資料夾（如 zdoc）且不被 460 個 brain 檔截斷
+    assert!(!r.children.iter().any(|c| c.name == "conversations" || c.name == "brain"));
     let r_zdoc = r
         .children
         .iter()
-        .find(|c| c.source == "remote-zdoc-root")
-        .expect("must have remote-zdoc-root");
+        .find(|c| c.name == "zdoc")
+        .expect("must have zdoc folder");
     assert_eq!(r_zdoc.file_count, 2, "zdoc files must NOT be truncated by 460 brain files");
     assert!(
         !r.children.iter().any(|c| c.name == "code_tracker"),
         "Antigravity internal code_tracker must be pruned"
     );
-    assert!(
-        !r.children
-            .iter()
-            .any(|c| matches!(c.name.as_str(), "skills" | "mcp_config.json" | "user_settings.pb")),
-        "Files/folders outside zdoc/brain/conversations must NOT appear in Antigravity remote tree"
-    );
-    assert_eq!(
-        r.children.len(),
-        3,
-        "Antigravity remote root must strictly contain only conversations, brain, and zdoc"
-    );
 
-    // 驗證書本目錄大綱將遠端 zdoc/alpha 與 zdoc/beta 展開為獨立章節
+    // 驗證書本目錄大綱呈現遠端 zdoc 章節且無 conversations/brain
     let (_groups, chapters) = mgr.build_outline_chapters(1).await;
-    let zdoc_chapters: Vec<_> = chapters
+    assert!(!chapters.iter().any(|ch| ch.title.contains("conversations") || ch.title.contains("brain")));
+    let zdoc_ch = chapters
         .iter()
-        .filter(|ch| ch.source == "remote-zdoc")
-        .collect();
-    assert_eq!(zdoc_chapters.len(), 2);
-    assert_eq!(zdoc_chapters[0].title, "alpha");
-    assert_eq!(
-        zdoc_chapters[0].id,
-        format!("remote-dir-remote/{}/zdoc/alpha", src.id)
-    );
-    assert_eq!(zdoc_chapters[0].sub_chapters.len(), 1);
-    assert_eq!(zdoc_chapters[0].sub_chapters[0].title, "spec.md");
-    assert_eq!(zdoc_chapters[1].title, "beta");
-    assert_eq!(zdoc_chapters[1].sub_chapters[0].title, "notes.md");
+        .find(|ch| ch.title == "zdoc")
+        .expect("must have remote zdoc chapter");
+    assert_eq!(zdoc_ch.id, format!("remote-dir-remote/{}/zdoc", src.id));
+    assert_eq!(zdoc_ch.sub_chapters.len(), 2);
 }
 
 /// 測試 14：工作清單嚴格同步（僅保留 IEINBUIS-* 且 In Progress，濾除非目標前綴與 Done）
@@ -1743,6 +1679,7 @@ async fn test_jira_gemini_discuss_guided_fallback() {
             existing_project_keys: vec!["IEINBUIS".to_string()],
             existing_issues: vec![],
             selected_issue_detail: None,
+            selected_gitlab_project_ids: vec![],
             current_plan: None,
             force_plan: true,
             prefer_local_only: true,
@@ -1816,6 +1753,7 @@ async fn test_jira_gemini_discuss_guided_fallback() {
             existing_project_keys: vec!["IEINBUIS".to_string()],
             existing_issues: vec![sample_detail.issue.clone()],
             selected_issue_detail: Some(sample_detail),
+            selected_gitlab_project_ids: vec![],
             current_plan: None,
             force_plan: true,
             prefer_local_only: true,
@@ -1974,7 +1912,39 @@ async fn test_new_report_slides_gitlab_and_custom_tabs_http() {
     assert_eq!(gl_cfg["configured"], true);
     assert_eq!(gl_cfg["maskedToken"], "glpa••••4321");
 
-    // 5. 驗證動態沙盒分頁（「＋」Gemini Plan → Execute → Data CRUD → Delete）
+    // 5. 驗證動態沙盒分頁（「＋」Gemini Plan 未登入須鎖定 → 登入並授權 Gemini 後 Execute → Data CRUD → Delete）
+    let (status_locked, locked_body) = send_json(
+        &mut app,
+        Method::POST,
+        "/api/custom-tabs/gemini-discuss",
+        Some(json!({
+            "messages": [{ "role": "user", "content": "建立發版檢查清單分頁" }],
+            "requestPlan": true
+        })),
+    )
+    .await;
+    assert_eq!(status_locked, 401);
+    assert_eq!(locked_body["code"], "GOOGLE_AUTH_REQUIRED");
+
+    // 模擬登入 Google 帳號並授予官方 generative-language 權限
+    {
+        use nina_sui_cli::google_auth::{
+            load_secret_store, save_secret_store, SCOPE_GENERATIVE_LANGUAGE, SCOPE_OPENID,
+            SCOPE_USERINFO_EMAIL,
+        };
+        let mut gstore = load_secret_store(temp.path());
+        gstore.client_id = "test-client.apps.googleusercontent.com".to_string();
+        gstore.access_token = Some("ya29.mock-token".to_string());
+        gstore.expires_at_epoch = Some(chrono::Utc::now().timestamp() + 3600);
+        gstore.email = Some("dev@example.com".to_string());
+        gstore.granted_scopes = vec![
+            SCOPE_OPENID.to_string(),
+            SCOPE_USERINFO_EMAIL.to_string(),
+            SCOPE_GENERATIVE_LANGUAGE.to_string(),
+        ];
+        save_secret_store(temp.path(), &gstore).unwrap();
+    }
+
     let (status, discuss) = send_json(
         &mut app,
         Method::POST,
@@ -2119,4 +2089,382 @@ async fn wiki_templates_and_remote_heartbeat_auth_endpoints_work() {
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["hostName"], "build-server-01");
     assert_eq!(arr[0]["health"], "online");
+}
+
+#[tokio::test]
+async fn standalone_google_auth_lockout_wiki_hub_backup_filter_and_ieinbuis_sorting_work() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use nina_sui_cli::calendar::DailyRecord;
+    use nina_sui_cli::gdrive_sync::{export_portable_workspace_bundle, PortableWorkspaceBundle};
+    use nina_sui_cli::jira::{
+        compare_jira_keys_desc, ensure_final_mr_subtask, JiraPlanSubtask, MANDATORY_FINAL_MR_SUBTASK,
+    };
+    use nina_sui_cli::server::build_router;
+    use serde_json::{json, Value};
+    use tower_service::Service;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+    let (mut app, _state) = build_router(&root, None, None, false);
+
+    async fn call_json(
+        app: &mut axum::Router,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        let req_body = if let Some(v) = body {
+            req = req.header("content-type", "application/json");
+            Body::from(v.to_string())
+        } else {
+            Body::empty()
+        };
+        let resp = app.call(req.body(req_body).unwrap()).await.unwrap();
+        let st = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let val = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+        (st, val)
+    }
+
+    // 1. Standalone Google Auth starts signed out => ALL Google sync APIs strictly locked (401 GOOGLE_AUTH_REQUIRED)
+    let (st, auth) = call_json(&mut app, Method::GET, "/api/google/auth/status", None).await;
+    assert_eq!(st, 200);
+    assert_eq!(auth["signedIn"], false);
+    assert_eq!(auth["scopeCatalog"].as_array().unwrap().len(), 8);
+
+    let (st_drive, drive_err) = call_json(&mut app, Method::POST, "/api/mcp/sync/gdrive", Some(json!({}))).await;
+    assert_eq!(st_drive, StatusCode::UNAUTHORIZED.as_u16());
+    assert_eq!(drive_err["code"], "GOOGLE_AUTH_REQUIRED");
+
+    let (st_cal, cal_err) = call_json(&mut app, Method::POST, "/api/mcp/sync/calendar", Some(json!({}))).await;
+    assert_eq!(st_cal, StatusCode::UNAUTHORIZED.as_u16());
+    assert_eq!(cal_err["code"], "GOOGLE_AUTH_REQUIRED");
+
+    let (st_slides, slides_err) = call_json(
+        &mut app,
+        Method::POST,
+        "/api/calendar/report/slides",
+        Some(json!({ "mode": "create_from_template", "startDate": "2026-12-01", "endDate": "2026-12-09" })),
+    )
+    .await;
+    assert_eq!(st_slides, StatusCode::UNAUTHORIZED.as_u16());
+    assert_eq!(slides_err["code"], "GOOGLE_AUTH_REQUIRED");
+
+    // 2. GitLab Wiki selection & progress endpoints
+    let (st_sel, sel_resp) = call_json(
+        &mut app,
+        Method::PUT,
+        "/api/wiki/gitlab/selection",
+        Some(json!({
+            "projects": [{
+                "id": 99,
+                "name": "firmware-core",
+                "pathWithNamespace": "ieisw/firmware-core",
+                "description": "Core FW",
+                "defaultBranch": "main",
+                "webUrl": "https://gitlab.ieisw3.com:8000/ieisw/firmware-core"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_sel, 200);
+    assert_eq!(sel_resp["selectedProjects"].as_array().unwrap().len(), 1);
+
+    let (st_prog, prog) = call_json(&mut app, Method::GET, "/api/wiki/gitlab/progress", None).await;
+    assert_eq!(st_prog, 200);
+    assert_eq!(prog["running"], false);
+
+    // 3. Custom Tabs backup_to_gdrive filtering in Google Drive schema bundle
+    let ct_root = root.join(".nina-sui/custom_tabs");
+    fs::create_dir_all(ct_root.join("tab-cloud")).unwrap();
+    fs::create_dir_all(ct_root.join("tab-local")).unwrap();
+    fs::write(
+        ct_root.join("tab-cloud/manifest.json"),
+        r#"{"id":"tab-cloud","title":"Cloud Tab","icon":"sparkle","description":"","backupToGdrive":true,"createdAt":"2026-12-09T00:00:00Z","updatedAt":"2026-12-09T00:00:00Z"}"#,
+    )
+    .unwrap();
+    fs::write(
+        ct_root.join("tab-local/manifest.json"),
+        r#"{"id":"tab-local","title":"Local Tab","icon":"sparkle","description":"","backupToGdrive":false,"createdAt":"2026-12-09T00:00:00Z","updatedAt":"2026-12-09T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let (bundle_raw, _, _) = export_portable_workspace_bundle(&root).unwrap();
+    let bundle: PortableWorkspaceBundle = serde_json::from_str(&bundle_raw).unwrap();
+    assert!(bundle.custom_tabs.contains_key("tab-cloud/manifest.json"));
+    assert!(!bundle.custom_tabs.contains_key("tab-local/manifest.json"));
+    assert!(bundle.files.contains_key("wiki/manifest.json"));
+
+    // 4. IEINBUIS-* descending sorting (Jira & Calendar) + Mandatory final MR Sub-task
+    let mut keys = vec!["IEINBUIS-999", "IEINBUIS-2010", "OTHER-50", "IEINBUIS-1973"];
+    keys.sort_by(|a, b| compare_jira_keys_desc(a, b));
+    assert_eq!(keys, vec!["IEINBUIS-2010", "IEINBUIS-1973", "IEINBUIS-999", "OTHER-50"]);
+
+    let mut rec: DailyRecord = serde_json::from_value(json!({
+        "date": "2026-12-09",
+        "breakfast": { "items": [] },
+        "lunch": { "items": [] },
+        "dinner": { "items": [] },
+        "workTasks": [
+            { "id": "w1", "title": "[IEINBUIS-999] Old", "jiraKey": "IEINBUIS-999" },
+            { "id": "w2", "title": "[IEINBUIS-2010] New", "jiraKey": "IEINBUIS-2010" },
+            { "id": "w3", "title": "[IEINBUIS-1973] Mid", "jiraKey": "IEINBUIS-1973" }
+        ]
+    }))
+    .unwrap();
+    rec.normalize();
+    let sorted_keys: Vec<&str> = rec
+        .work_tasks
+        .iter()
+        .map(|w| w.jira_key.as_deref().unwrap())
+        .collect();
+    assert_eq!(sorted_keys, vec!["IEINBUIS-2010", "IEINBUIS-1973", "IEINBUIS-999"]);
+
+    let mut subs = vec![JiraPlanSubtask {
+        title: "實作 API".to_string(),
+        done: false,
+        completed_at: None,
+    }];
+    ensure_final_mr_subtask(&mut subs);
+    assert_eq!(subs.last().unwrap().title, MANDATORY_FINAL_MR_SUBTASK);
+}
+
+#[tokio::test]
+async fn gemini_oauth_guard_and_antigravity_autodetect_hide_when_missing() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use nina_sui_cli::google_auth::{
+        load_secret_store, save_secret_store, SCOPE_DRIVE, SCOPE_OPENID, SCOPE_USERINFO_EMAIL,
+    };
+    use nina_sui_cli::server::build_router;
+    use nina_sui_cli::static_store::StaticStore;
+    use serde_json::json;
+    use tower_service::Service;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+    let (mut app, _state) = build_router(&root, None, None, false);
+
+    async fn post_json(app: &mut axum::Router, uri: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.call(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        (status, parsed)
+    }
+
+    // 1. 未登入 Google 時，所有「詢問 Gemini」路由一律鎖定（401 GOOGLE_AUTH_REQUIRED）
+    for (uri, payload) in [
+        ("/api/jira/gemini-discuss", json!({ "messages": [{ "role": "user", "content": "建卡" }] })),
+        ("/api/pikmin/gemini-discuss", json!({ "messages": [{ "role": "user", "content": "更新攻略" }] })),
+        ("/api/custom-tabs/gemini-discuss", json!({ "messages": [{ "role": "user", "content": "新增分頁" }] })),
+        ("/api/calendar/grill", json!({ "date": "2026-12-09", "messages": [{ "role": "user", "content": "整理工作" }] })),
+    ] {
+        let (st, body) = post_json(&mut app, uri, payload).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED.as_u16(), "expected 401 for {uri}");
+        assert_eq!(body["code"], "GOOGLE_AUTH_REQUIRED");
+    }
+
+    // 2. 已登入但未授權 generative-language 時，回傳 403 GOOGLE_SCOPE_MISSING
+    let mut store = load_secret_store(&root);
+    store.client_id = "test.apps.googleusercontent.com".to_string();
+    store.access_token = Some("ya29.mock".to_string());
+    store.email = Some("user@example.com".to_string());
+    store.granted_scopes = vec![
+        SCOPE_OPENID.to_string(),
+        SCOPE_USERINFO_EMAIL.to_string(),
+        SCOPE_DRIVE.to_string(),
+    ];
+    save_secret_store(&root, &store).unwrap();
+
+    let (st_scope, body_scope) = post_json(
+        &mut app,
+        "/api/jira/gemini-discuss",
+        json!({ "messages": [{ "role": "user", "content": "建卡" }] }),
+    )
+    .await;
+    assert_eq!(st_scope, StatusCode::FORBIDDEN.as_u16());
+    assert_eq!(body_scope["code"], "GOOGLE_SCOPE_MISSING");
+
+    // 3. 找不到 Antigravity（目錄不存在或僅有 zdoc 無 brain/conversations）→ 自動隱藏 Antigravity 類群
+    let fake_no_agy = root.join("no-antigravity-here");
+    fs::create_dir_all(fake_no_agy.join("zdoc/notes")).unwrap();
+    let store_no_agy = StaticStore::new(root.clone(), Some(fake_no_agy.clone()), None);
+    let tree_no_agy = store_no_agy.build_tree();
+    assert!(!tree_no_agy.antigravity_connected);
+    assert!(!tree_no_agy.groups.iter().any(|g| g.id == "conversations" || g.id == "brain"));
+
+    // 4. 找得到 Antigravity（存在 brain/）→ antigravity_connected == true（但目錄樹依然不顯示 conversations/brain）
+    fs::create_dir_all(fake_no_agy.join("brain")).unwrap();
+    let store_with_agy = StaticStore::new(root.clone(), Some(fake_no_agy), None);
+    let tree_with_agy = store_with_agy.build_tree();
+    assert!(tree_with_agy.antigravity_connected);
+    assert!(!tree_with_agy.groups.iter().any(|g| g.id == "conversations" || g.id == "brain"));
+
+    // 5. 驗證 .env 自動載入 NINA_GOOGLE_CLIENT_ID 與 NINA_GOOGLE_CLIENT_SECRET（實現免填一鍵登入）
+    let dotenv_root = TempDir::new().unwrap();
+    fs::write(
+        dotenv_root.path().join(".env"),
+        "NINA_GOOGLE_CLIENT_ID=env-client.apps.googleusercontent.com\nNINA_GOOGLE_CLIENT_SECRET=GOCSPX-from-dotenv\n",
+    )
+    .unwrap();
+    let env_status = nina_sui_cli::google_auth::get_google_auth_status_public(dotenv_root.path());
+    assert!(env_status.configured);
+    assert!(env_status.configured_by_env);
+    assert_eq!(env_status.client_id, "env-client.apps.googleusercontent.com");
+    assert!(env_status.has_client_secret);
+
+    // 6. 驗證遠端目錄瀏覽解析器 parse_remote_browse_output 排除 conversations/brain 與隱藏檔
+    let parsed_browse = nina_sui_cli::remote_sources::parse_remote_browse_output(
+        "HOME\t/home/yan\nPWD\t/home/yan/work\nD\tdocs\nD\tconversations\nD\tbrain\nD\t.hidden\n",
+        false,
+    );
+    assert_eq!(parsed_browse.current_path, "/home/yan/work");
+    assert_eq!(parsed_browse.parent_path.as_deref(), Some("/home/yan"));
+    assert_eq!(parsed_browse.entries.len(), 1);
+    assert_eq!(parsed_browse.entries[0].name, "docs");
+    assert_eq!(parsed_browse.entries[0].path, "/home/yan/work/docs");
+}
+
+#[tokio::test]
+async fn unified_data_layout_encrypted_vault_http_and_etag_304_work() {
+    use axum::body::Body;
+    use axum::http::{header, Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use nina_sui_cli::server::build_router;
+    use nina_sui_cli::settings::{
+        ensure_unified_data_layout, unified_data_root, unified_schema_dir, unified_vault_dir,
+        unified_wiki_dir, unified_zdoc_dir,
+    };
+    use serde_json::{json, Value};
+    use tower_service::Service;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().to_path_buf();
+
+    // 1. 驗證舊位置自動無痛遷移至統一目錄 `<repo_root>/nina-sui-data/{zdoc,wiki-doc,schema,vault}`
+    fs::create_dir_all(root.join(".nina-sui/wiki/gitlab")).unwrap();
+    fs::write(root.join(".nina-sui/wiki/gitlab/00-GITLAB-INDEX.md"), "# Legacy Wiki").unwrap();
+    fs::create_dir_all(root.join("zdoc/notes")).unwrap();
+    fs::write(root.join("zdoc/notes/a.md"), "# Legacy Zdoc").unwrap();
+    ensure_unified_data_layout(&root);
+    assert!(unified_data_root(&root).is_dir());
+    assert!(unified_zdoc_dir(&root).join("notes/a.md").is_file());
+    assert!(unified_wiki_dir(&root).join("gitlab/00-GITLAB-INDEX.md").is_file());
+    assert!(unified_schema_dir(&root).is_dir());
+    assert!(unified_vault_dir(&root).is_dir());
+
+    let (mut app, _state) = build_router(&root, None, None, false);
+
+    async fn call_json(
+        app: &mut axum::Router,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        let req_body = if let Some(v) = body {
+            req = req.header("content-type", "application/json");
+            Body::from(v.to_string())
+        } else {
+            Body::empty()
+        };
+        let resp = app.call(req.body(req_body).unwrap()).await.unwrap();
+        let st = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let val = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+        (st, val)
+    }
+
+    // 2. 驗證統一加密保險箱 API（init -> custom secret -> lock -> 401 wrong pass -> 200 unlock）
+    let (st_init, init_resp) = call_json(
+        &mut app,
+        Method::POST,
+        "/api/vault/init",
+        Some(json!({ "passphrase": "vault-master-2026", "importExisting": true })),
+    )
+    .await;
+    assert_eq!(st_init, 200);
+    assert_eq!(init_resp["initialized"], true);
+    assert_eq!(init_resp["unlocked"], true);
+
+    let (st_add, add_resp) = call_json(
+        &mut app,
+        Method::POST,
+        "/api/vault/secrets",
+        Some(json!({
+            "label": "Prod DB",
+            "username": "admin",
+            "secret": "TopSecret999!",
+            "note": "Read only"
+        })),
+    )
+    .await;
+    assert_eq!(st_add, 200);
+    assert_eq!(add_resp["customSecretsCount"], 1);
+
+    // 確認磁碟加密檔中絕無明文密碼
+    let vault_disk = fs::read_to_string(unified_vault_dir(&root).join("secrets.vault.enc")).unwrap();
+    assert!(!vault_disk.contains("TopSecret999!"));
+    assert!(vault_disk.contains("AES-256-GCM"));
+
+    let (st_lock, lock_resp) = call_json(&mut app, Method::POST, "/api/vault/lock", None).await;
+    assert_eq!(st_lock, 200);
+    assert_eq!(lock_resp["unlocked"], false);
+
+    let (st_bad, _) = call_json(
+        &mut app,
+        Method::POST,
+        "/api/vault/unlock",
+        Some(json!({ "passphrase": "wrong-password" })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::UNAUTHORIZED.as_u16());
+
+    let (st_ok, ok_resp) = call_json(
+        &mut app,
+        Method::POST,
+        "/api/vault/unlock",
+        Some(json!({ "passphrase": "vault-master-2026" })),
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+    assert_eq!(ok_resp["unlocked"], true);
+    assert_eq!(ok_resp["customSecrets"][0]["secret"], "TopSecret999!");
+
+    // 3. 驗證 HTTP ETag / 304 Not Modified 節省靜態資料傳輸
+    let resp1 = app
+        .call(Request::builder().method(Method::GET).uri("/api/pikmin").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let etag = resp1
+        .headers()
+        .get(header::ETAG)
+        .expect("must return ETag header")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let resp2 = app
+        .call(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/pikmin")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::NOT_MODIFIED);
 }

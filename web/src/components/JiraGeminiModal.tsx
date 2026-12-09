@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isPlainEnter } from '../utils/ime';
+import { ensureFinalMrSubtask, MANDATORY_FINAL_MR_SUBTASK } from '../utils/jiraSort';
 import type {
   ExecuteJiraPlanResponse,
+  GitLabWikiSelectedProject,
+  GitLabWikiStatusResponse,
   GrillMessage,
   JiraGeminiDiscussResponse,
   JiraImplementationPlan,
@@ -101,6 +104,11 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [projectMeta, setProjectMeta] = useState<JiraProjectCreateMeta | null>(null);
 
+  // GitLab Wiki-Doc Projects context selector
+  const [gitlabWikiProjects, setGitlabWikiProjects] = useState<GitLabWikiSelectedProject[]>([]);
+  const [selectedGitlabIds, setSelectedGitlabIds] = useState<number[]>([]);
+  const [planSubDrag, setPlanSubDrag] = useState<{ actionId: string; idx: number } | null>(null);
+
   // Implementation Plan Artifact state
   const [planTitle, setPlanTitle] = useState('');
   const [planSummary, setPlanSummary] = useState('');
@@ -141,10 +149,23 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
     setMessages([
       {
         role: 'gemini',
-        content: `已連線 Antigravity Gemini（Jira 專案 ${defaultProj}）。\n直接告訴我你想建立的單張／多張 Jira 任務，或要修改哪一張既有卡片；我會幫你整理含 Sub-tasks 與 Finish ETA（預設 ${DEFAULT_FINISH_ETA}）的 Implementation Plan，確認無誤後一鍵寫入 Jira。${ctxLine}`,
+        content: `已連線 Antigravity Gemini（Jira 專案 ${defaultProj} × GitLab Wiki-Doc 連動）。\n上方可先勾選對應的 GitLab 專案，我會依據該專案架構與需求拆解完成步驟（每張卡最後一步必含「${MANDATORY_FINAL_MR_SUBTASK}」），並自動帶入 Finish ETA（預設 ${DEFAULT_FINISH_ETA}）。${ctxLine}`,
         timestamp: new Date().toISOString(),
       },
     ]);
+
+    fetch('/api/wiki/gitlab/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st: GitLabWikiStatusResponse | null) => {
+        const list = st?.selectedProjects ?? [];
+        setGitlabWikiProjects(list);
+        if (list.length === 1) {
+          setSelectedGitlabIds([list[0].id]);
+        }
+      })
+      .catch(() => {
+        // best-effort GitLab wiki load
+      });
 
     if (jiraConfigured) {
       fetch(`/api/jira/meta?project=${encodeURIComponent(defaultProj)}`)
@@ -222,10 +243,12 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
           finishEta: isUpdate
             ? act.finishEta ?? null
             : act.finishEta?.trim() || projectMeta?.defaultFinishEta || DEFAULT_FINISH_ETA,
-          subtasks: (act.subtasks ?? []).map((s) => ({
-            title: s.title,
-            done: Boolean(s.done),
-          })),
+          subtasks: ensureFinalMrSubtask(
+            (act.subtasks ?? []).map((s) => ({
+              title: s.title,
+              done: Boolean(s.done),
+            }))
+          ),
           localId: makeLocalId('act'),
           selected: true,
         };
@@ -246,6 +269,7 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
           existingProjectKeys,
           existingIssues,
           selectedIssueDetail: selectedIssueDetail ?? null,
+          selectedGitlabProjectIds: selectedGitlabIds,
           currentPlan: buildCurrentPlanPayload(),
           forcePlan,
           conversationId,
@@ -359,6 +383,28 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
     );
   };
 
+  const reorderSubtaskInAction = (actionId: string, fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
+    setPlanActions((prev) =>
+      prev.map((a) => {
+        if (a.localId !== actionId) return a;
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= a.subtasks.length || toIdx >= a.subtasks.length) {
+          return a;
+        }
+        const next = [...a.subtasks];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        return { ...a, subtasks: next };
+      })
+    );
+  };
+
+  const toggleGitlabProjectId = (pid: number) => {
+    setSelectedGitlabIds((prev) =>
+      prev.includes(pid) ? prev.filter((id) => id !== pid) : [...prev, pid]
+    );
+  };
+
   const handleConfirmExecutePlan = async () => {
     const chosen = planActions.filter((a) => a.selected);
     if (chosen.length === 0) {
@@ -394,9 +440,11 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
             rest.kind === 'update_issue'
               ? rest.finishEta?.trim() || null
               : rest.finishEta?.trim() || DEFAULT_FINISH_ETA,
-          subtasks: rest.subtasks
-            .map((s) => ({ title: s.title.trim(), done: Boolean(s.done) }))
-            .filter((s) => s.title.length > 0),
+          subtasks: ensureFinalMrSubtask(
+            rest.subtasks
+              .map((s) => ({ title: s.title.trim(), done: Boolean(s.done) }))
+              .filter((s) => s.title.length > 0)
+          ),
         })),
       };
 
@@ -511,6 +559,30 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
           <section className="jgm-chat-pane">
             <div className="jgm-chat-scroll">
               <div className="jgm-chat-inner">
+                {gitlabWikiProjects.length > 0 && (
+                  <div className="jgm-gitlab-picker">
+                    <span className="jgm-gitlab-picker-label">
+                      關聯 GitLab 專案（已注入 Wiki-Doc 脈絡）：
+                    </span>
+                    <div className="jgm-gitlab-picker-chips">
+                      {gitlabWikiProjects.map((gp) => {
+                        const active = selectedGitlabIds.includes(gp.id);
+                        return (
+                          <button
+                            key={gp.id}
+                            type="button"
+                            className={`jgm-gitlab-chip ${active ? 'active' : ''}`}
+                            onClick={() => toggleGitlabProjectId(gp.id)}
+                            title={gp.pathWithNamespace}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {gp.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {warning && <div className="jgm-warning-bar">{warning}</div>}
 
                 <div className="jgm-chat-list">
@@ -932,7 +1004,33 @@ export const JiraGeminiModal: React.FC<JiraGeminiModalProps> = ({
                             <span className="mono">{act.subtasks.length} 項</span>
                           </div>
                           {act.subtasks.map((sub, sIdx) => (
-                            <div key={`${act.localId}-s-${sIdx}`} className="jgm-plan-sub-row">
+                            <div
+                              key={`${act.localId}-s-${sIdx}`}
+                              className="jgm-plan-sub-row"
+                              onDragOver={(e) => {
+                                if (planSubDrag?.actionId !== act.localId) return;
+                                e.preventDefault();
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (planSubDrag && planSubDrag.actionId === act.localId) {
+                                  reorderSubtaskInAction(act.localId, planSubDrag.idx, sIdx);
+                                }
+                                setPlanSubDrag(null);
+                              }}
+                            >
+                              <span
+                                className="jira-subtask-drag-handle"
+                                draggable
+                                title="拖曳調整順序"
+                                onDragStart={(e) => {
+                                  setPlanSubDrag({ actionId: act.localId, idx: sIdx });
+                                  e.dataTransfer.effectAllowed = 'move';
+                                }}
+                                onDragEnd={() => setPlanSubDrag(null)}
+                              >
+                                ⠿
+                              </span>
                               <input
                                 type="checkbox"
                                 checked={sub.done}

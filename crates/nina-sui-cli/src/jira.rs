@@ -367,6 +367,68 @@ pub struct JiraImplementationPlan {
     pub actions: Vec<JiraPlanAction>,
 }
 
+pub const MANDATORY_FINAL_MR_SUBTASK: &str = "已提出 MR，並等待 Approve";
+
+/// 確保每張 Jira 卡片 Sub-tasks 的最後一步必定為「已提出 MR，並等待 Approve」
+pub fn ensure_final_mr_subtask(subtasks: &mut Vec<JiraPlanSubtask>) {
+    let mut existing_mr: Option<JiraPlanSubtask> = None;
+    subtasks.retain(|s| {
+        let t = s.title.trim();
+        let is_mr = t == MANDATORY_FINAL_MR_SUBTASK
+            || (t.contains("MR") && (t.contains("Approve") || t.contains("approve")) && t.contains("提出"));
+        if is_mr && existing_mr.is_none() {
+            existing_mr = Some(JiraPlanSubtask {
+                title: MANDATORY_FINAL_MR_SUBTASK.to_string(),
+                done: s.done,
+                completed_at: s.completed_at.clone(),
+            });
+            false
+        } else {
+            !is_mr
+        }
+    });
+    subtasks.push(existing_mr.unwrap_or(JiraPlanSubtask {
+        title: MANDATORY_FINAL_MR_SUBTASK.to_string(),
+        done: false,
+        completed_at: None,
+    }));
+}
+
+fn parse_jira_key_sort_tuple(raw: &str) -> (u8, String, u64) {
+    let trimmed = raw.trim().to_uppercase();
+    // 支援純單號 "IEINBUIS-1973" 或標題內含 "[IEINBUIS-1973] ..."
+    let candidate = if let (Some(lb), Some(rb)) = (trimmed.find('['), trimmed.find(']')) {
+        if rb > lb + 1 {
+            trimmed[lb + 1..rb].trim()
+        } else {
+            trimmed.as_str()
+        }
+    } else {
+        trimmed.as_str()
+    };
+
+    if let Some((prefix, num_str)) = candidate.split_once('-') {
+        let digits: String = num_str.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !prefix.is_empty() && !digits.is_empty() {
+            if let Ok(num) = digits.parse::<u64>() {
+                let tier = if prefix == "IEINBUIS" { 0 } else { 1 };
+                return (tier, prefix.to_string(), num);
+            }
+        }
+    }
+    (2, trimmed, 0)
+}
+
+/// 依 `IEINBUIS-*` 編號由大到小排序（IEINBUIS- 優先、數字降冪；其餘單號依數字降冪排於後方）
+pub fn compare_jira_keys_desc(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ta, pa, na) = parse_jira_key_sort_tuple(a);
+    let (tb, pb, nb) = parse_jira_key_sort_tuple(b);
+    ta.cmp(&tb)
+        .then_with(|| pa.cmp(&pb))
+        .then_with(|| nb.cmp(&na))
+        .then_with(|| a.cmp(b))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JiraGeminiDiscussRequest {
@@ -378,6 +440,8 @@ pub struct JiraGeminiDiscussRequest {
     pub existing_issues: Vec<JiraIssueSummary>,
     #[serde(default)]
     pub selected_issue_detail: Option<JiraIssueDetail>,
+    #[serde(default)]
+    pub selected_gitlab_project_ids: Vec<u64>,
     #[serde(default)]
     pub current_plan: Option<JiraImplementationPlan>,
     #[serde(default)]
@@ -1695,7 +1759,7 @@ pub async fn search_jira_issues_cached(
         .get("total")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
-    let issues = val
+    let mut issues = val
         .get("issues")
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -1704,6 +1768,9 @@ pub async fn search_jira_issues_cached(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+
+    // 依 IEINBUIS-* 編號由大到小排序
+    issues.sort_by(|a, b| compare_jira_keys_desc(&a.key, &b.key));
 
     let result = JiraSearchResponse { total, jql, issues };
     if let Ok(mut guard) = cache.lock() {
@@ -2800,6 +2867,8 @@ pub async fn execute_jira_plan(
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
+            let mut action = action;
+            ensure_final_mr_subtask(&mut action.subtasks);
             let sub_cnt = action.subtasks.len();
             let create_req = CreateJiraIssueRequest {
                 project_key: proj,
@@ -2984,6 +3053,7 @@ fn guided_local_jira_discuss(
                 completed_at: None,
             });
         }
+        ensure_final_mr_subtask(&mut subtasks);
         vec![JiraPlanAction {
             kind: "update_issue".to_string(),
             issue_key: Some(target_key.clone()),
@@ -3077,9 +3147,14 @@ fn guided_local_jira_discuss(
         }
     };
 
+    let mut actions = actions;
+    for act in &mut actions {
+        ensure_final_mr_subtask(&mut act.subtasks);
+    }
+
     let plan = JiraImplementationPlan {
         title: format!("Jira 執行計畫（{} 項操作）", actions.len()),
-        summary: "確認無誤後將直接寫入 Jira（含 Sub-tasks），並自動同步至月曆工作清單。".to_string(),
+        summary: "確認無誤後將直接寫入 Jira（含 Sub-tasks，最後一步必為「已提出 MR，並等待 Approve」），並自動同步至月曆工作清單。".to_string(),
         actions,
     };
 
@@ -3148,7 +3223,12 @@ fn parse_llm_jira_response(
         });
 
     match parsed {
-        Some(parsed) => {
+        Some(mut parsed) => {
+            if let Some(ref mut plan) = parsed.plan {
+                for act in &mut plan.actions {
+                    ensure_final_mr_subtask(&mut act.subtasks);
+                }
+            }
             let has_plan = parsed
                 .plan
                 .as_ref()
@@ -3253,17 +3333,29 @@ pub async fn run_jira_gemini_discuss(
         String::new()
     };
 
+    let gitlab_wiki_context = crate::wiki_hub::build_gemini_gitlab_context(
+        repo_root,
+        if req.selected_gitlab_project_ids.is_empty() {
+            None
+        } else {
+            Some(&req.selected_gitlab_project_ids)
+        },
+    );
+
     let system_prompt = format!(
-        "你是專屬於 Jira 的 AI 規劃助理（繁體中文、精準務實）。\n\
+        "你是專屬於 Jira × GitLab 協作的 AI 規劃助理（繁體中文、精準務實）。\n\
         不要讀取任何檔案或執行任何工具，只依據以下資訊回答。\n\
         你的功能範圍「嚴格僅限於 Jira」：\n\
         1. 建立單張或多張 Jira 卡片（create_issue，建立後自動轉 In Progress）。\n\
         2. 修改特定既有 Jira 卡片（update_issue：修改標題、附加或覆寫描述、更新 Sub-tasks、新增進度留言或切換狀態）。\n\
         工作流程為：詢問討論（discuss）→ 產出 Implementation Plan（plan_ready）→ 依使用者意見修改 Plan → 由使用者確認後系統自動執行。\n\
-        **重要規則**：\n\
-        - 產出或修改 Implementation Plan 時，每一張新建或修改的卡片都必須明確列出具體可執行的 `subtasks` 陣列（格式 `{{\"title\":\"...\",\"done\":false}}`），以便寫入 Jira 並同步呈現於「月曆紀錄 → 工作清單」。\n\
+        **重要規則（必須嚴格遵守）**：\n\
+        - **GitLab 專案對應**：每張新建 Jira 卡片必對應至下方 GitLab 知識庫中的**至少一個 GitLab Project**，請在 `description` 最開頭清楚標註 `GitLab Project: <path_with_namespace>`，並**根據該專案實際架構、目錄與需求拆解具體可執行的完成步驟**。\n\
+        - **必備最後一步 Sub-task**：每一張新建或修改的卡片，其 `subtasks` 陣列的**最後一項固定必須為** `{{\"title\":\"已提出 MR，並等待 Approve\",\"done\":false}}`。\n\
+        - 產出或修改 Implementation Plan 時，必須明確列出具體可執行的 `subtasks` 陣列，以便寫入 Jira 並同步呈現於「月曆紀錄 → 工作清單」。\n\
         - 修改既有卡片的 `subtasks` 時，**絕不可刪除或隱藏已經 `done: true` 的子任務**，必須完整保留！\n\
         - 已知專案 Project Key：{proj_hint}。\n\n\
+        === 關聯 GitLab 專案與 Wiki-Doc 知識庫 ===\n{gitlab_wiki_context}\n\n\
         === 目前指派給使用者的未完成 Jira 卡片 ===\n{open_issues_summary}\n\n\
         === 選中卡片詳情 ===\n{selected_detail_block}{current_plan_block}\n\n\
         請嚴格只回傳 JSON 物件（不要加上其他多餘前綴文字）：\n\
@@ -3315,36 +3407,41 @@ pub async fn run_jira_gemini_discuss(
         );
     }
 
-    // 1. 優先直連 Antigravity 真實 Gemini（~/.gemini/bin/agy 或 Host Bridge，不啟用 MCP）
-    let agy_full_prompt = format!(
-        "{system_prompt}\n\n=== 對話紀錄 ===\n{}",
-        transcript_lines.join("\n\n")
-    );
-    let agy_res = crate::mcp::ask_antigravity_gemini(
+    // 1. 優先使用 nina-sui 已登入的 Google 帳號（原生 OAuth 2.0 + generative-language Scope）呼叫官方 Gemini API
+    let oauth_user_prompt = format!("=== 對話紀錄 ===\n{}", transcript_lines.join("\n\n"));
+    let oauth_model = std::env::var("NINA_GEMINI_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| crate::google_auth::DEFAULT_GEMINI_MODEL.to_string());
+    let oauth_res = crate::google_auth::call_gemini_with_google_oauth(
         repo_root,
-        &agy_full_prompt,
-        None,
-        req.conversation_id.as_deref(),
+        Some(&system_prompt),
+        &oauth_user_prompt,
         false,
+        65,
     )
     .await;
-    if agy_res.ok && !agy_res.response.trim().is_empty() {
-        return parse_llm_jira_response(
-            &agy_res.response,
-            "antigravity_agy",
-            format!("Antigravity · {}", agy_res.model),
-            agy_res.conversation_id,
-            None,
-        );
-    }
-    let agy_err = agy_res.error;
+    let oauth_err = match oauth_res {
+        Ok(text) if !text.trim().is_empty() => {
+            return parse_llm_jira_response(
+                &text,
+                "google_oauth_gemini",
+                format!("Google Gemini · {oauth_model}"),
+                req.conversation_id.clone(),
+                None,
+            );
+        }
+        Ok(_) => Some("Google Gemini 未回傳文字內容".to_string()),
+        Err(err) => Some(err.message().to_string()),
+    };
 
-    // 2. 次選：若使用者有自備 Gemini API Key，直接呼叫 Gemini API
+    // 2. 次選：若使用者另有自備 Gemini API Key，直接呼叫 Gemini API
     let (maybe_key, model, _source) =
         crate::calendar::resolve_gemini_credentials(repo_root, None, None);
 
     let Some(api_key) = maybe_key else {
-        return guided_local_jira_discuss(&req, agy_err);
+        return guided_local_jira_discuss(&req, oauth_err);
     };
 
     let mut contents: Vec<Value> = req

@@ -7,6 +7,7 @@ openwiki/.run.json
 
 # 本機運行資料、個人紀錄與所有敏感憑證（Jira / Gemini / SSH / Antigravity）
 .nina-sui/
+nina-sui-data/
 .env
 .env.*
 *.pem

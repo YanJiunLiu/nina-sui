@@ -6,6 +6,7 @@ import type {
   GCalCategory,
   GCalEvent,
   GCalMonthResponse,
+  GoogleAuthStatusPublic,
   GoogleSlidesReportResult,
   JiraConfigPublic,
   JiraWorkSyncResult,
@@ -20,6 +21,7 @@ import type {
 } from '../types/companion';
 import { getTaiwanHoliday, isWeekendDateKey } from '../utils/taiwanHolidays';
 import { isPlainEnter } from '../utils/ime';
+import { compareJiraKeysDesc } from '../utils/jiraSort';
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -41,6 +43,8 @@ import {
 interface CalendarViewProps {
   onNotify: (message: string, isError?: boolean) => void;
   onOpenJiraIssue?: (issueKey?: string | null) => void;
+  googleAuth?: GoogleAuthStatusPublic | null;
+  onOpenGoogleSettings?: () => void;
 }
 
 type EditorSection = 'routine' | 'work';
@@ -291,7 +295,15 @@ function buildCalendarGrid(monthKey: string): Array<{
   return cells;
 }
 
-export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJiraIssue }) => {
+export const CalendarView: React.FC<CalendarViewProps> = ({
+  onNotify,
+  onOpenJiraIssue,
+  googleAuth,
+  onOpenGoogleSettings,
+}) => {
+  const googleSignedIn = Boolean(googleAuth?.signedIn);
+  const canUseGoogleCalendar = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.calendar);
+  const canUseGoogleSlides = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.slides);
   const todayKey = useMemo(() => getLocalTodayKey(), []);
   const [currentMonth, setCurrentMonth] = useState<string>(() => monthKeyOf(todayKey));
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
@@ -314,8 +326,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
   const [savingTemplates, setSavingTemplates] = useState(false);
 
   // Work list state
-  const [copiedWorkList, setCopiedWorkList] = useState(false);
   const [syncingJira, setSyncingJira] = useState(false);
+
+  // Interval Copy Work List modal state (unified next to 進度報告)
+  const [copyListModalOpen, setCopyListModalOpen] = useState(false);
+  const [copyListStart, setCopyListStart] = useState(todayKey);
+  const [copyListEnd, setCopyListEnd] = useState(todayKey);
+  const [copyListData, setCopyListData] = useState<CalendarIntervalReportResponse | null>(null);
+  const [loadingCopyList, setLoadingCopyList] = useState(false);
+  const [copiedRangeList, setCopiedRangeList] = useState(false);
 
   // Unified Google Calendar category tags (add / delete / toggle)
   const [hiddenCatIds, setHiddenCatIds] = useState<Record<string, boolean>>({});
@@ -913,47 +932,96 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
   }, [gcalData?.events, hiddenCatIds]);
 
   // 保留該日所有 IEINBUIS-* 卡片（包含當日已完成者）
-  const visibleWorkTasks = useMemo(() => workTasks.filter(isTargetJiraWork), [workTasks]);
+  const visibleWorkTasks = useMemo(
+    () =>
+      workTasks
+        .filter(isTargetJiraWork)
+        .sort((a, b) => compareJiraKeysDesc(a.jiraKey || a.title, b.jiraKey || b.title)),
+    [workTasks]
+  );
 
-  // --- Copy Work List with Per-Card % & Completed Sub-tasks ---
-  const handleCopyWorkList = async () => {
-    const plainText = formatWorkListForCopy(visibleWorkTasks, workRelation, selectedDate);
-    if (!plainText) {
-      onNotify('目前工作清單為空，沒有可複製的內容', true);
+  const loadCopyListRange = useCallback(
+    async (start: string, end: string) => {
+      setLoadingCopyList(true);
+      try {
+        const res = await fetch(
+          `/api/calendar/report?startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data: CalendarIntervalReportResponse = await res.json();
+        setCopyListData(data);
+      } catch (err) {
+        onNotify(err instanceof Error ? `載入區間清單失敗：${err.message}` : '載入區間清單失敗', true);
+      } finally {
+        setLoadingCopyList(false);
+      }
+    },
+    [onNotify]
+  );
+
+  const handleOpenCopyListModal = () => {
+    const start = selectedDate || todayKey;
+    const end = selectedDate || todayKey;
+    setCopyListStart(start);
+    setCopyListEnd(end);
+    setCopiedRangeList(false);
+    setCopyListModalOpen(true);
+    void loadCopyListRange(start, end);
+  };
+
+  const applyCopyListPreset = (preset: 'today' | 'this_week' | 'last_week' | 'last7' | 'this_month') => {
+    let start = todayKey;
+    let end = todayKey;
+    if (preset === 'today') {
+      start = selectedDate || todayKey;
+      end = selectedDate || todayKey;
+    } else if (preset === 'this_week') {
+      const b = getWeekBounds(todayKey, 0);
+      start = b.start;
+      end = b.end;
+    } else if (preset === 'last_week') {
+      const b = getWeekBounds(todayKey, -1);
+      start = b.start;
+      end = b.end;
+    } else if (preset === 'last7') {
+      const d = new Date(`${todayKey}T00:00:00`);
+      d.setDate(d.getDate() - 6);
+      start = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      end = todayKey;
+    } else if (preset === 'this_month') {
+      const [y, m] = currentMonth.split('-').map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      start = `${currentMonth}-01`;
+      end = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
+    }
+    setCopyListStart(start);
+    setCopyListEnd(end);
+    void loadCopyListRange(start, end);
+  };
+
+  const handleCopyRangeListNow = async () => {
+    if (!copyListData) return;
+    const plain = (copyListData.copyText || copyListData.markdown || '').trim();
+    const html = copyListData.copyHtml || copyListData.html || '';
+    if (!plain) {
+      onNotify('此時間區間沒有可複製的工作清單', true);
       return;
     }
     try {
-      const htmlText = formatWorkListHtmlForCopy(
-        visibleWorkTasks,
-        workRelation,
-        jiraBaseUrl,
-        selectedDate
-      );
-      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      if (html && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
         const item = new ClipboardItem({
-          'text/html': new Blob([htmlText], { type: 'text/html' }),
-          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
         });
         await navigator.clipboard.write([item]);
       } else {
-        await navigator.clipboard.writeText(plainText);
+        await navigator.clipboard.writeText(plain);
       }
-      setCopiedWorkList(true);
-      onNotify(
-        jiraBaseUrl
-          ? '已複製工作清單（含 [IEINBUIS-*] Jira 超連結）'
-          : '已複製工作清單條列格式至剪貼簿'
-      );
-      window.setTimeout(() => setCopiedWorkList(false), 2000);
+      setCopiedRangeList(true);
+      onNotify(`已複製 ${copyListStart} ～ ${copyListEnd} 工作清單（含 [IEINBUIS-*] 超連結）`);
+      window.setTimeout(() => setCopiedRangeList(false), 2000);
     } catch {
-      try {
-        await navigator.clipboard.writeText(plainText);
-        setCopiedWorkList(true);
-        onNotify('已複製工作清單條列格式至剪貼簿');
-        window.setTimeout(() => setCopiedWorkList(false), 2000);
-      } catch {
-        onNotify('瀏覽器不支援自動寫入剪貼簿，請手動選取複製', true);
-      }
+      onNotify('複製失敗，請手動選取內容', true);
     }
   };
 
@@ -1000,13 +1068,38 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
             <div className="cal-nav-left-actions">
               <button
                 type="button"
-                className="btn-primary btn-sm"
-                onClick={handleOneClickSyncGcal}
+                className={canUseGoogleCalendar ? 'btn-primary btn-sm' : 'btn-secondary btn-sm is-google-locked'}
+                onClick={() => {
+                  if (!canUseGoogleCalendar) {
+                    onNotify(
+                      googleSignedIn
+                        ? '尚未授權 Google Calendar 權限，請於「設定 → Google 帳號與權限」勾選並更新權限'
+                        : '此功能已鎖定：請先登入您的 Google 帳號',
+                      true
+                    );
+                    onOpenGoogleSettings?.();
+                    return;
+                  }
+                  void handleOneClickSyncGcal();
+                }}
                 disabled={syncingGcal}
+                title={
+                  canUseGoogleCalendar
+                    ? '透過您的 Google 帳號同步 Google 行事曆'
+                    : '🔒 需先登入 Google 帳號並授權 Calendar 權限（點擊前往設定）'
+                }
               >
                 <IconCloud size={12} />
-                <span>{syncingGcal ? '更新 Google 月曆中...' : '一鍵更新 Google 月曆'}</span>
-                {pendingSyncCount > 0 && !syncingGcal && (
+                <span>
+                  {!canUseGoogleCalendar
+                    ? googleSignedIn
+                      ? '🔒 需 Calendar 權限'
+                      : '🔒 登入 Google 同步月曆'
+                    : syncingGcal
+                      ? '更新 Google 月曆中...'
+                      : '一鍵更新 Google 月曆'}
+                </span>
+                {canUseGoogleCalendar && pendingSyncCount > 0 && !syncingGcal && (
                   <span className="cal-sync-badge">{pendingSyncCount}</span>
                 )}
               </button>
@@ -1019,6 +1112,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
               >
                 <IconPresentation size={12} />
                 <span>進度報告</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={handleOpenCopyListModal}
+                title="選擇時間區間並一鍵複製工作清單（含 [IEINBUIS-*] Jira 超連結）"
+              >
+                <IconCopy size={12} />
+                <span>複製清單</span>
               </button>
 
               {mcpStatus && !mcpStatus.installed && (
@@ -1578,16 +1681,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
                         <IconRefresh size={11} />
                         {syncingJira ? '同步中...' : '同步 Jira'}
                       </button>
-                      <button
-                        type="button"
-                        className={`btn-secondary btn-sm cal-work-copy-btn ${copiedWorkList ? 'is-copied' : ''}`}
-                        onClick={handleCopyWorkList}
-                        disabled={visibleWorkTasks.length === 0 && !workRelation.trim()}
-                        title="複製清單（含 [IEINBUIS-*] Jira 超連結）"
-                      >
-                        {copiedWorkList ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                        {copiedWorkList ? '已複製' : '複製清單'}
-                      </button>
                     </div>
                   </div>
                   <div className="cal-progress-track">
@@ -1868,7 +1961,31 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
                   </>
                 )
               ) : (
-                /* Minimalist Google Slides Panel */
+                /* Minimalist Google Slides Panel（未登入或缺少權限時嚴格鎖定） */
+                !canUseGoogleSlides ? (
+                  <div className="google-lock-box">
+                    <strong>
+                      {googleSignedIn
+                        ? '🔒 Google Slides 權限尚未授權'
+                        : '🔒 Google 簡報匯出功能已鎖定'}
+                    </strong>
+                    <p>
+                      {googleSignedIn
+                        ? '匯出 Google 簡報需要「Google Slides (presentations)」與「Google Drive」官方權限，請前往設定勾選並更新授權。'
+                        : '您尚未登入 Google 帳號，所有與 Google 服務相關的功能（Drive / Calendar / Slides）均已鎖定。'}
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={() => {
+                        setReportModalOpen(false);
+                        onOpenGoogleSettings?.();
+                      }}
+                    >
+                      前往設定登入 Google / 更新權限
+                    </button>
+                  </div>
+                ) : (
                 <div className="cal-rpt-slides">
                   <div className="cal-rpt-slides-mode">
                     <button
@@ -2017,6 +2134,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
                     </div>
                   )}
                 </div>
+                )
               )}
             </div>
 
@@ -2051,6 +2169,167 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ onNotify, onOpenJira
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Range Copy Work List Modal（統一置於「進度報告」旁，可選擇時間區間） */}
+      {copyListModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setCopyListModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="選擇時間區間複製工作清單"
+        >
+          <div className="modal-card cal-rpt-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="modal-head">
+              <div>
+                <h3 className="modal-title">複製清單（選擇時間區間）</h3>
+                <p className="modal-sub">
+                  依 IEINBUIS-* 由大到小彙整，複製時保留可點擊 Jira 超連結與完成進度
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setCopyListModalOpen(false)}
+                aria-label="關閉"
+              >
+                <IconX size={16} />
+              </button>
+            </header>
+
+            <div className="cal-rpt-body">
+              <div className="cal-rpt-range-bar" style={{ marginBottom: 12 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => applyCopyListPreset('today')}
+                  >
+                    單日 ({selectedDate})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => applyCopyListPreset('this_week')}
+                  >
+                    本週
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => applyCopyListPreset('last_week')}
+                  >
+                    上週
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => applyCopyListPreset('last7')}
+                  >
+                    近 7 天
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => applyCopyListPreset('this_month')}
+                  >
+                    本月
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    type="date"
+                    className="ui-input sm"
+                    value={copyListStart}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setCopyListStart(next);
+                      if (next && copyListEnd && next <= copyListEnd) {
+                        void loadCopyListRange(next, copyListEnd);
+                      }
+                    }}
+                  />
+                  <span>～</span>
+                  <input
+                    type="date"
+                    className="ui-input sm"
+                    value={copyListEnd}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setCopyListEnd(next);
+                      if (copyListStart && next && copyListStart <= next) {
+                        void loadCopyListRange(copyListStart, next);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={loadingCopyList || !copyListStart || !copyListEnd}
+                    onClick={() => void loadCopyListRange(copyListStart, copyListEnd)}
+                  >
+                    <IconRefresh size={12} />
+                    {loadingCopyList ? '載入中...' : '套用區間'}
+                  </button>
+                </div>
+              </div>
+
+              {loadingCopyList ? (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-3)' }}>
+                  彙整區間工作清單中...
+                </div>
+              ) : copyListData && (copyListData.copyText || copyListData.markdown) ? (
+                <pre
+                  className="mono"
+                  style={{
+                    whiteSpace: 'pre-wrap',
+                    background: 'var(--surface-2, #faf7f2)',
+                    border: '1px solid var(--border, #e6dfd5)',
+                    borderRadius: 10,
+                    padding: 14,
+                    fontSize: 12.5,
+                    lineHeight: 1.6,
+                    maxHeight: 360,
+                    overflowY: 'auto',
+                    margin: 0,
+                  }}
+                >
+                  {copyListData.copyText || copyListData.markdown}
+                </pre>
+              ) : (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-3)' }}>
+                  此時間區間尚無工作清單紀錄
+                </div>
+              )}
+            </div>
+
+            <div className="cal-rpt-foot">
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                {copyListStart} ～ {copyListEnd}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setCopyListModalOpen(false)}
+                >
+                  關閉
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => void handleCopyRangeListNow()}
+                  disabled={loadingCopyList || !copyListData}
+                >
+                  {copiedRangeList ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                  {copiedRangeList ? '已複製！' : '複製清單'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

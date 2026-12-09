@@ -1696,3 +1696,74 @@
   font-family: var(--font-mono);
   flex-shrink: 0;
 }
+
+
+/* Jira Sub-task Drag & Drop Handle + GitLab Wiki Context Picker */
+.jira-subtask-drag-handle {
+  cursor: grab;
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.jira-subtask-drag-handle:hover {
+  background: var(--bg-canvas);
+  color: var(--ink-1);
+}
+
+.jira-subtask-drag-handle:active {
+  cursor: grabbing;
+}
+
+.jira-subtask-row.is-dragging {
+  opacity: 0.45;
+}
+
+.jira-subtask-row.is-drag-over {
+  border-top: 2px solid var(--accent, #a04a2a);
+}
+
+.jgm-gitlab-picker {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jgm-gitlab-picker-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.jgm-gitlab-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.jgm-gitlab-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.jgm-gitlab-chip.active {
+  background: rgba(160, 74, 42, 0.12);
+  border-color: var(--accent, #a04a2a);
+  color: var(--accent, #a04a2a);
+  font-weight: 600;
+}

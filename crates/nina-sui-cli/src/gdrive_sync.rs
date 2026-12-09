@@ -46,6 +46,13 @@ pub struct GDriveSyncState {
     pub wiki_file_ids: HashMap<String, String>,
     #[serde(default)]
     pub last_wiki_synced_at: Option<String>,
+    /// 統一加密隱私保險箱 vault/secrets.vault.enc 快取
+    #[serde(default)]
+    pub vault_folder_id: Option<String>,
+    #[serde(default)]
+    pub vault_file_id: Option<String>,
+    #[serde(default)]
+    pub vault_file_hash: Option<String>,
 }
 
 fn default_remote_folder() -> String {
@@ -67,6 +74,9 @@ impl Default for GDriveSyncState {
             wiki_file_hashes: HashMap::new(),
             wiki_file_ids: HashMap::new(),
             last_wiki_synced_at: None,
+            vault_folder_id: None,
+            vault_file_id: None,
+            vault_file_hash: None,
         }
     }
 }
@@ -521,6 +531,7 @@ const PORTABLE_DATA_FILES: &[&str] = &[
     "pikmin.json",
     "jira_drafts.json",
     "slides_report_config.json",
+    "remote-sources.json",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -595,8 +606,38 @@ pub fn export_portable_workspace_bundle(repo_root: &Path) -> Result<(String, Str
     let mut custom_tabs = BTreeMap::new();
     let custom_tabs_dir = state_dir.join("custom_tabs");
     if custom_tabs_dir.is_dir() {
-        collect_text_tree_btreemap(&custom_tabs_dir, &custom_tabs_dir, &mut custom_tabs)?;
+        if let Ok(entries) = fs::read_dir(&custom_tabs_dir) {
+            for entry in entries.flatten() {
+                let tab_path = entry.path();
+                if !tab_path.is_dir() {
+                    continue;
+                }
+                let tab_name = entry.file_name().to_string_lossy().to_string();
+                if tab_name.starts_with('.') {
+                    continue;
+                }
+                // 嚴格尊重「是否需要 Google Drive 備份」開關（預設 true 相容既有分頁）
+                let should_backup = fs::read_to_string(tab_path.join("manifest.json"))
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<crate::custom_tabs::CustomTabManifest>(&raw).ok())
+                    .map(|m| m.backup_to_gdrive)
+                    .unwrap_or(true);
+                if !should_backup {
+                    continue;
+                }
+                collect_text_tree_btreemap(&tab_path, &custom_tabs_dir, &mut custom_tabs)?;
+            }
+        }
         item_count += custom_tabs.len();
+    }
+
+    // 一併備份可擴充統一 Wiki-Doc 選擇清單（.nina-sui/wiki/manifest.json，絕不含 Token）
+    let wiki_manifest = crate::wiki_hub::wiki_manifest_path(repo_root);
+    if wiki_manifest.is_file() {
+        if let Ok(raw) = fs::read_to_string(&wiki_manifest) {
+            files.insert("wiki/manifest.json".to_string(), raw);
+            item_count += 1;
+        }
     }
 
     let jira_prof = crate::jira::export_jira_profile_portable(repo_root);
@@ -622,9 +663,14 @@ pub fn export_portable_workspace_bundle(repo_root: &Path) -> Result<(String, Str
         jira_profile,
         gitlab_profile,
     };
-    let payload = serde_json::to_string_pretty(&bundle)
+    // 使用 Compact JSON 縮小體積並加速讀寫與 Google Drive 傳輸
+    let payload = serde_json::to_string(&bundle)
         .map_err(|e| format!("序列化工作區單檔快照失敗：{e}"))?;
     let hash = content_fingerprint(payload.as_bytes());
+    // 1:1 鏡像寫入統一本地目錄 `<repo_root>/nina-sui-data/schema/workspace-schema.json`
+    let local_schema_dir = crate::settings::unified_schema_dir(repo_root);
+    let _ = fs::create_dir_all(&local_schema_dir);
+    let _ = fs::write(local_schema_dir.join("workspace-schema.json"), &payload);
     Ok((payload, hash, item_count))
 }
 
@@ -662,6 +708,15 @@ pub fn import_portable_workspace_bundle(repo_root: &Path, raw_json: &str) -> Res
     let mut restored = 0usize;
     let allowed: HashSet<&str> = PORTABLE_DATA_FILES.iter().copied().collect();
     for (fname, content) in &bundle.files {
+        if fname == "wiki/manifest.json" {
+            let wm = crate::wiki_hub::wiki_manifest_path(repo_root);
+            if let Some(parent) = wm.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::write(&wm, content).map_err(|e| format!("還原 wiki/manifest.json 失敗：{e}"))?;
+            restored += 1;
+            continue;
+        }
         if !allowed.contains(fname.as_str()) {
             continue;
         }
@@ -1134,17 +1189,29 @@ pub fn build_nina_wiki_export(
         }
     );
 
-    let files_to_write: Vec<(&str, String)> = vec![
-        ("00-MASTER-WIKI.md", master_wiki_md),
-        ("01-WORK-TRACKER.md", work_tracker_md),
-        ("02-GITLAB-DEV.md", gitlab_dev_md),
-        ("03-ZDOC-INDEX.md", zdoc_index_md),
-        ("04-INBOX-UPDATES/README.md", inbox_readme_md),
+    let mut files_to_write: Vec<(String, String)> = vec![
+        ("00-MASTER-WIKI.md".to_string(), master_wiki_md),
+        ("01-WORK-TRACKER.md".to_string(), work_tracker_md),
+        ("02-GITLAB-DEV.md".to_string(), gitlab_dev_md),
+        ("03-ZDOC-INDEX.md".to_string(), zdoc_index_md),
+        ("04-INBOX-UPDATES/README.md".to_string(), inbox_readme_md),
     ];
+
+    // 自動匯入可擴充統一 Wiki-Doc（.nina-sui/wiki/{00-WIKI-CATALOG.md, gitlab/*, jira/*}）
+    let local_wiki_root = crate::wiki_hub::wiki_root_dir(repo_root);
+    if local_wiki_root.is_dir() {
+        let mut wiki_tree = BTreeMap::new();
+        let _ = collect_text_tree_btreemap(&local_wiki_root, &local_wiki_root, &mut wiki_tree);
+        for (rel, content) in wiki_tree {
+            if rel.ends_with(".md") {
+                files_to_write.push((rel, content));
+            }
+        }
+    }
 
     let mut out = Vec::with_capacity(files_to_write.len());
     for (rel, content) in files_to_write {
-        let p = out_dir.join(rel);
+        let p = out_dir.join(&rel);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("建立 Wiki 子目錄失敗：{e}"))?;
         }
@@ -1152,13 +1219,15 @@ pub fn build_nina_wiki_export(
         let normalized_for_hash: String = content
             .lines()
             .filter(|l| {
-                !l.starts_with("- 更新時間：") && !l.starts_with("> 最後同步時間：")
+                !l.starts_with("- 更新時間：")
+                    && !l.starts_with("> 最後同步時間：")
+                    && !l.starts_with("- 最後更新：")
             })
             .collect::<Vec<_>>()
             .join("\n");
         let hash = content_fingerprint(normalized_for_hash.as_bytes());
         fs::write(&p, &content).map_err(|e| format!("寫入 Wiki 檔 {rel} 失敗：{e}"))?;
-        out.push((rel.to_string(), p, hash));
+        out.push((rel, p, hash));
     }
 
     Ok(out)

@@ -880,3 +880,440 @@ export const FlowerPlantingAnimator: React.FC = () => {
     </div>
   );
 };
+
+/* =========================================================
+   6. Secret Caves Rules & Battle Interactive Animators
+   ========================================================= */
+export const SecretCaveRulesAnimator: React.FC = () => {
+  const [squadSize, setSquadSize] = useState<20 | 40>(40);
+  const [safeTick, setSafeTick] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setSafeTick((t) => (t + 1) % 3), 2000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const maxDepth = squadSize === 40 ? 5 : 3;
+
+  return (
+    <div className="pikmin-cave-visual-suite">
+      {/* Visual 1: Squad Size -> Depth Animation */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>動畫 1：人數決定探索深度</strong>
+          <div className="pikmin-mini-toggle-group">
+            <button
+              type="button"
+              className={`pikmin-mini-toggle ${squadSize === 20 ? 'active' : ''}`}
+              onClick={() => setSquadSize(20)}
+            >
+              20 隻
+            </button>
+            <button
+              type="button"
+              className={`pikmin-mini-toggle ${squadSize === 40 ? 'active' : ''}`}
+              onClick={() => setSquadSize(40)}
+            >
+              40 隻滿編
+            </button>
+          </div>
+        </div>
+
+        <div className="pikmin-cave-depth-wrap">
+          {[1, 2, 3, 4, 5].map((floor) => {
+            const reached = floor <= maxDepth;
+            return (
+              <div
+                key={floor}
+                className={`pikmin-depth-row ${reached ? 'reached' : 'locked'} ${
+                  floor === maxDepth ? 'is-target' : ''
+                }`}
+              >
+                <span className="mono">B{floor}</span>
+                <div className="pikmin-depth-bar">
+                  <span style={{ width: reached ? `${50 + floor * 10}%` : '0%' }} />
+                </div>
+                <span className="pikmin-depth-reward">
+                  {floor === 5 ? '👑 金寶箱＋高 Sparklium' : floor === 3 ? '🎁 銀寶箱' : '📦 基礎寶物'}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Visual 2: Official Busy + 24h Rest Lock Lifecycle */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>動畫 2：洞窟狀態與冷卻</strong>
+          <span className="pikmin-sim-badge warn">1~3天＋休24h</span>
+        </div>
+
+        <div className="pikmin-safe-flow">
+          <div className={`pikmin-safe-step ${safeTick === 0 ? 'active' : ''}`}>
+            <span>🕳️</span>
+            <div>
+              <strong>洞窟探索中（1～3 天）</strong>
+              <small>被擊倒絕不死亡；此批無法打菇／探險／種花</small>
+            </div>
+          </div>
+          <div className={`pikmin-safe-step ${safeTick === 1 ? 'active' : ''}`}>
+            <span>⏳</span>
+            <div>
+              <strong>領獎後冷卻 24h（起始洞免休）</strong>
+              <small>此批休息中不能打菇／探險／種花／再下洞</small>
+            </div>
+          </div>
+          <div className={`pikmin-safe-step is-green ${safeTick === 2 ? 'active' : ''}`}>
+            <span>✅</span>
+            <div>
+              <strong>其他未參戰皮克敏照常運作</strong>
+              <small>沒進洞的隊伍隨時可打菇、種花、探險！</small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Visual 3: Postcard Map Random Drop (No "Rare Postcard" tier) */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>圖解 3：明信片拿地圖機制</strong>
+        </div>
+        <div className="pikmin-match-diagram">
+          <div className="pikmin-match-pill">📮 探險／打菇／好友互寄明信片</div>
+          <span className="pikmin-match-op">↓ 純隨機附帶（無特定圖案加權）</span>
+          <div className="pikmin-match-pill highlight">🗺️ 收件跳地圖通知 → 點「接收」！</div>
+          <span className="pikmin-match-op">↓ 存入「神秘洞窟」分頁</span>
+          <div className="pikmin-match-result">
+            <strong>有地圖就能開打（前 3 張掉率較高）</strong>
+            <span>官方未公布精確％・多互寄明信片衝次數</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const SecretCaveBattleAnimator: React.FC = () => {
+  const [phase, setPhase] = useState<'prep' | 'travel' | 'boss' | 'claim'>('prep');
+  const [autoPlay, setAutoPlay] = useState(true);
+  const [dayMode, setDayMode] = useState<1 | 2>(1);
+
+  useEffect(() => {
+    if (!autoPlay) return;
+    const order: Array<'prep' | 'travel' | 'boss' | 'claim'> = ['prep', 'travel', 'boss', 'claim'];
+    const id = window.setInterval(() => {
+      setPhase((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+    }, 2600);
+    return () => window.clearInterval(id);
+  }, [autoPlay]);
+
+  return (
+    <div className="pikmin-cave-battle-grid">
+      {/* Interactive 4-Step Hybrid Secret Cave Animator (Auto Travel + Manual Boss Fight!) */}
+      <div className="pikmin-anim-card wide">
+        <div className="pikmin-anim-head">
+          <strong>洞窟四拍流程：出發組隊 → 自動行進 → 手動打 Boss → 領寶箱休 24h</strong>
+          <div className="pikmin-mini-toggle-group">
+            {(
+              [
+                ['prep', '1. 出發組隊'],
+                ['travel', '2. 自動行進'],
+                ['boss', '3. 手動打 Boss'],
+                ['claim', '4. 領獎休 24h'],
+              ] as const
+            ).map(([p, label]) => (
+              <button
+                key={p}
+                type="button"
+                className={`pikmin-mini-toggle ${phase === p ? 'active' : ''}`}
+                onClick={() => {
+                  setAutoPlay(false);
+                  setPhase(p);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="pikmin-battle-stage">
+          <svg viewBox="0 0 360 154" className="pikmin-battle-svg" aria-hidden="true">
+            <rect width="360" height="154" rx="12" fill="#0f172a" />
+            <path d="M 24 114 L 336 114" stroke="#334155" strokeWidth="4" strokeLinecap="round" strokeDasharray="6 6" />
+
+            <text x="14" y="20" fontSize="9.2" fill="#94a3b8" fontWeight="700">
+              地下混合流程（據點間自動行進 · 遇 Boss 需手動開戰）
+            </text>
+            <rect x="14" y="26" width="160" height="7" rx="3.5" fill="#334155" />
+            <rect
+              x="14"
+              y="26"
+              width={phase === 'prep' ? 36 : phase === 'travel' ? 84 : phase === 'boss' ? 128 : 160}
+              height="7"
+              rx="3.5"
+              fill={phase === 'boss' ? '#ef4444' : phase === 'claim' ? '#f59e0b' : '#22c55e'}
+              style={{ transition: 'width 0.45s ease' }}
+            />
+
+            {/* Step 1 */}
+            <g transform="translate(46, 80)" opacity={phase === 'prep' ? 1 : 0.42}>
+              <rect x="-36" y="-28" width="72" height="48" rx="8" fill="#1e293b" stroke={phase === 'prep' ? '#22c55e' : '#334155'} strokeWidth="1.8" />
+              <text x="0" y="-11" textAnchor="middle" fontSize="8.8" fill="#86efac" fontWeight="800">1. 出發組隊</text>
+              <text x="0" y="3" textAnchor="middle" fontSize="7.8" fill="#e2e8f0">40 戰鬥＋待機</text>
+              <text x="0" y="15" textAnchor="middle" fontSize="7.8" fill="#fde047">同地點＋金心</text>
+            </g>
+
+            {/* Step 2 */}
+            <g transform="translate(132, 80)" opacity={phase === 'travel' ? 1 : 0.42}>
+              <rect x="-38" y="-28" width="76" height="48" rx="8" fill="#1e293b" stroke={phase === 'travel' ? '#38bdf8' : '#334155'} strokeWidth="1.8" />
+              <text x="0" y="-11" textAnchor="middle" fontSize="8.8" fill="#7dd3fc" fontWeight="800">2. 自動行進</text>
+              <text x="0" y="3" textAnchor="middle" fontSize="7.8" fill="#e2e8f0">據點間推進</text>
+              <text x="0" y="15" textAnchor="middle" fontSize="7.8" fill="#93c5fd">耗時數小時~天</text>
+            </g>
+
+            {/* Step 3: Manual Boss Fight */}
+            <g transform="translate(222, 80)" opacity={phase === 'boss' ? 1 : 0.42}>
+              <rect x="-42" y="-28" width="84" height="48" rx="8" fill="#1e293b" stroke={phase === 'boss' ? '#ef4444' : '#334155'} strokeWidth="1.8" />
+              <text x="0" y="-11" textAnchor="middle" fontSize="8.8" fill="#fca5a5" fontWeight="800">3. 手動打 Boss</text>
+              <text x="0" y="3" textAnchor="middle" fontSize="7.8" fill="#fde047">點 GO → Charge</text>
+              <text x="0" y="15" textAnchor="middle" fontSize="7.8" fill="#38bdf8">眼亮按吹哨閃避</text>
+            </g>
+
+            {/* Step 4 */}
+            <g transform="translate(314, 80)" opacity={phase === 'claim' ? 1 : 0.42}>
+              <rect x="-36" y="-28" width="72" height="48" rx="8" fill="#1e293b" stroke={phase === 'claim' ? '#f59e0b' : '#334155'} strokeWidth="1.8" />
+              <text x="0" y="-11" textAnchor="middle" fontSize="8.8" fill="#fcd34d" fontWeight="800">4. 領獎冷卻</text>
+              <text x="0" y="3" textAnchor="middle" fontSize="7.8" fill="#e2e8f0">開箱記圖鑑</text>
+              <text x="0" y="15" textAnchor="middle" fontSize="7.8" fill="#fca5a5">⏳ 開始休 24h</text>
+            </g>
+
+            {/* Moving Pikmin indicator */}
+            <g
+              style={{
+                transform:
+                  phase === 'prep'
+                    ? 'translate(46px, 114px)'
+                    : phase === 'travel'
+                      ? 'translate(132px, 114px)'
+                      : phase === 'boss'
+                        ? 'translate(222px, 114px)'
+                        : 'translate(314px, 114px)',
+                transition: 'transform 0.5s cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              <circle r="9.5" fill={phase === 'boss' ? '#ef4444' : phase === 'claim' ? '#f59e0b' : '#22c55e'} stroke="#ffffff" strokeWidth="2" />
+              <circle cx="-3" cy="-1" r="1.7" fill="#0f172a" />
+              <circle cx="3" cy="-1" r="1.7" fill="#0f172a" />
+              <line x1="0" y1="-9.5" x2="2" y2="-15" stroke="#4ade80" strokeWidth="2" />
+              <circle cx="3" cy="-16" r="2.5" fill="#fde047" />
+            </g>
+
+            <text x="180" y="143" textAnchor="middle" fontSize="9.2" fill="#cbd5e1" fontWeight="700">
+              {phase === 'prep'
+                ? '① 出發前配好「同地點飾品＋滿金心＋40 隻戰鬥組＆待機組」'
+                : phase === 'travel'
+                  ? '② 皮克敏在洞窟各據點間自動移動推進（免手動操作）'
+                  : phase === 'boss'
+                    ? '③ 遇原生生物／Boss 需手動點 GO → 滿氣點 Charge → 眼發光吹哨召回！'
+                    : '④ 擊敗收箱領 Sparklium 稀有飾品點數，領獎後才開始休 24h'}
+            </text>
+          </svg>
+
+          <div className="pikmin-battle-caption">
+            {phase === 'prep' && '① 出發前組隊：湊滿 40 隻戰鬥組＋待機替補組，優先同地點類別飾品與滿金心主力'}
+            {phase === 'travel' && '② 據點間自動行進：探索推進需數小時至 1～3 天，移動階段無須人為操作'}
+            {phase === 'boss' && '③ 抵達 Boss／原生生物需手動打贏：點「GO」開戰 → 集滿按「Charge」突擊 → 眼睛發光反擊前按「Whistle」吹哨召回'}
+            {phase === 'claim' && '④ 通關領寶箱與稀有飾品點數；此時該批隊員才開始休 24h（外圍 B 隊照常打菇！）'}
+          </div>
+        </div>
+      </div>
+
+      {/* A/B Squad Rotation Visual (Explaining why you split Cave Squad vs Mushroom Squad!) */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>為什麼要分 A／B 雙隊？</strong>
+          <div className="pikmin-mini-toggle-group">
+            <button
+              type="button"
+              className={`pikmin-mini-toggle ${dayMode === 1 ? 'active' : ''}`}
+              onClick={() => setDayMode(1)}
+            >
+              A隊進洞中
+            </button>
+            <button
+              type="button"
+              className={`pikmin-mini-toggle ${dayMode === 2 ? 'active' : ''}`}
+              onClick={() => setDayMode(2)}
+            >
+              A隊休24h
+            </button>
+          </div>
+        </div>
+
+        <div className="pikmin-ab-rotation">
+          <div className={`pikmin-ab-card ${dayMode === 1 ? 'is-rest' : 'is-rest'}`}>
+            <div className="pikmin-ab-top">
+              <strong>A 隊（洞窟專用 40 隻）</strong>
+              <span className="pikmin-sim-badge warn">
+                {dayMode === 1 ? '🕳️ 探索 1~3 天' : '⏳ 領獎休 24h'}
+              </span>
+            </div>
+            <div className="pikmin-ab-tags">
+              <span>🚫 不能打菇</span>
+              <span>🚫 不能探險／種花</span>
+            </div>
+          </div>
+
+          <div className="pikmin-ab-card is-active">
+            <div className="pikmin-ab-top">
+              <strong>B 隊（日常主力隊）</strong>
+              <span className="pikmin-sim-badge ok">✅ 全時段自由</span>
+            </div>
+            <div className="pikmin-ab-tags">
+              <span>🍄 每日 3 場蘑菇</span>
+              <span>🌼 種花／接力開新洞</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   7. Heart Growth & 5/6 Nectar Rule Interactive Animator
+   ========================================================= */
+export const HeartGrowthAnimator: React.FC = () => {
+  const [hearts, setHearts] = useState(6);
+  const [feedStep, setFeedStep] = useState(5);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setHearts((h) => (h >= 8 ? 1 : h + 1));
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setFeedStep((s) => (s >= 6 ? 1 : s + 1));
+    }, 1600);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const redCount = Math.min(hearts, 4);
+  const goldCount = Math.max(0, hearts - 4);
+  const bonusPower = redCount * 1 + goldCount * 4;
+
+  return (
+    <div className="pikmin-heart-anim-grid">
+      {/* Animation 1: Red Hearts (+1) vs Gold Hearts (+4!) */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>動畫 1：紅心 (+1) vs 金心 (+4) 戰力跳躍</strong>
+          <span className="pikmin-sim-badge ok">總加成 +{bonusPower}</span>
+        </div>
+
+        <div className="pikmin-hearts-meter">
+          <div className="pikmin-hearts-row">
+            {[1, 2, 3, 4].map((n) => (
+              <button
+                key={n}
+                type="button"
+                className={`pikmin-heart-dot red ${hearts >= n ? 'filled' : ''}`}
+                onClick={() => setHearts(n)}
+                title={`紅心 ${n}（+${n}）`}
+              >
+                ❤️
+              </button>
+            ))}
+            <span className="pikmin-heart-divider">→</span>
+            {[5, 6, 7, 8].map((n) => (
+              <button
+                key={n}
+                type="button"
+                className={`pikmin-heart-dot gold ${hearts >= n ? 'filled' : ''}`}
+                onClick={() => setHearts(n)}
+                title={`金心 ${n - 4}（+${4 + (n - 4) * 4}）`}
+              >
+                💛
+              </button>
+            ))}
+          </div>
+
+          <div className="pikmin-heart-power-bar">
+            <div
+              className={`pikmin-heart-power-fill ${goldCount > 0 ? 'is-gold' : ''}`}
+              style={{ width: `${(bonusPower / 20) * 100}%` }}
+            />
+          </div>
+
+          <div className="pikmin-heart-stats">
+            <span>紅心 {redCount}/4（+{redCount}）</span>
+            <strong style={{ color: '#b45309' }}>金心 {goldCount}/4（+{goldCount * 4}）</strong>
+          </div>
+        </div>
+      </div>
+
+      {/* Animation 2: 5/6 Nectar Rule (Stop at 5!) */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>動畫 2：5/6 餵蜜法則（第 5 次停手防光頭）</strong>
+          <span className={`pikmin-sim-badge ${feedStep === 6 ? 'err' : feedStep === 5 ? 'ok' : 'warn'}`}>
+            {feedStep === 5 ? '💥 第 5 次大爆發！停手' : feedStep === 6 ? '🚫 第 6 次光頭！' : `第 ${feedStep} 次餵蜜`}
+          </span>
+        </div>
+
+        <div className="pikmin-feed-cycle">
+          {[1, 2, 3, 4, 5, 6].map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={`pikmin-feed-node ${feedStep === n ? 'active' : ''} ${
+                n === 5 ? 'is-peak' : n === 6 ? 'is-bald' : ''
+              }`}
+              onClick={() => setFeedStep(n)}
+            >
+              <span className="pikmin-feed-icon">
+                {n <= 4 ? '🌼' : n === 5 ? '🌟' : '🚫'}
+              </span>
+              <strong>{n}</strong>
+              <small>{n <= 4 ? '+1' : n === 5 ? '停手!' : '光頭'}</small>
+            </button>
+          ))}
+        </div>
+        <div className="pikmin-anim-note">
+          每 <strong>2 小時</strong> 或走滿 <strong>1,800 步</strong> 自動重置花瓣計數，即可再餵下一輪 5 次！
+        </div>
+      </div>
+
+      {/* Visual 3: Friendship Gain Comparison */}
+      <div className="pikmin-anim-card">
+        <div className="pikmin-anim-head">
+          <strong>圖解 3：好感度來源效率比一比</strong>
+        </div>
+        <div className="pikmin-gain-bars">
+          {[
+            { label: '💛 特殊愛心花蜜', val: '+53（1 整顆紅心）', pct: 100, color: '#eab308' },
+            { label: '🌟 第 5 次餵花蜜', val: '+10 巨額加乘（免費）', pct: 74, color: '#10b981' },
+            { label: '🍄 打蘑菇（每日 3 場）', val: '+3 好感 / 場', pct: 52, color: '#6366f1' },
+            { label: '🌼 種花結算（隊伍中）', val: '每 24h 觸發 1 次（純走路不加）', pct: 34, color: '#ec4899' },
+            { label: '🎒 一般探險／取禮盒', val: '+1 好感 / 次', pct: 22, color: '#94a3b8' },
+          ].map((row) => (
+            <div key={row.label} className="pikmin-gain-row">
+              <div className="pikmin-gain-top">
+                <span>{row.label}</span>
+                <strong>{row.val}</strong>
+              </div>
+              <div className="pikmin-gain-track">
+                <span style={{ width: `${row.pct}%`, backgroundColor: row.color }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

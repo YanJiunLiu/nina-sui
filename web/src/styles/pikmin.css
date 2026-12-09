@@ -1712,3 +1712,801 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ── Secret Caves Dedicated Guide Tab ────────────────────────── */
+.pikmin-cave-hero {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 18px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, var(--bg-surface) 60%);
+  align-items: center;
+}
+
+.pikmin-cave-hero-img {
+  width: 100%;
+  height: 170px;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+
+.pikmin-cave-hero-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pikmin-cave-hero-body h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--ink-1);
+}
+
+.pikmin-cave-hero-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.pikmin-cave-quick-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.pikmin-cave-grid,
+.pikmin-cave-play-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pikmin-cave-card,
+.pikmin-cave-play-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pikmin-cave-play-card {
+  border-top: 3px solid var(--ok);
+}
+
+.pikmin-cave-badge {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
+}
+
+.pikmin-cave-card h4,
+.pikmin-cave-play-card h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-cave-play-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pikmin-cave-step-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+
+.pikmin-cave-play-sum {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .pikmin-cave-hero,
+  .pikmin-cave-grid,
+  .pikmin-cave-play-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Gemini Refresh Progress Bar ────────────────────────────── */
+.pikmin-progress-card {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--brand-border, #bfdbfe);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pikmin-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-1);
+}
+
+.pikmin-progress-eta {
+  font-size: 11.5px;
+  color: var(--brand, #2563eb);
+  font-weight: 700;
+}
+
+.pikmin-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.pikmin-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981 0%, #2563eb 100%);
+  transition: width 0.35s ease;
+}
+
+/* ── 1~12 Month Boost Calendar × Monthly Boost Unified Panel ── */
+.pikmin-cal12-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 1000px) {
+  .pikmin-cal12-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .pikmin-cal12-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pikmin-cal12-cell {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pikmin-cal12-cell:hover {
+  border-color: var(--ok);
+}
+
+.pikmin-cal12-cell.is-current {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pikmin-cal12-cell.is-selected {
+  box-shadow: 0 0 0 2px var(--ok);
+}
+
+.pikmin-cal12-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--ink-1);
+}
+
+.pikmin-cal12-theme {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.pikmin-cal12-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.pikmin-cal12-tags span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pikmin-cal12-detail {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ok-border);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pikmin-cal12-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+
+.pikmin-monthly-boost-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .pikmin-monthly-boost-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pikmin-monthly-boost-card.compact {
+  padding: 9px 10px;
+  background: var(--bg-surface);
+}
+
+/* ── Secret Caves & Heart Interactive Animators ─────────────── */
+.pikmin-cave-hero.compact .pikmin-cave-hero-img {
+  height: 132px;
+}
+
+.pikmin-cave-visual-suite,
+.pikmin-heart-anim-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pikmin-cave-battle-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .pikmin-cave-visual-suite,
+  .pikmin-heart-anim-grid,
+  .pikmin-cave-battle-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pikmin-cave-depth-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pikmin-depth-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.pikmin-depth-row.locked {
+  opacity: 0.42;
+}
+
+.pikmin-depth-row.is-target {
+  font-weight: 700;
+  color: var(--ok);
+}
+
+.pikmin-depth-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.pikmin-depth-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #059669);
+  transition: width 0.35s ease;
+}
+
+.pikmin-safe-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pikmin-safe-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12px;
+  opacity: 0.62;
+  transition: all 0.25s ease;
+}
+
+.pikmin-safe-step.active {
+  opacity: 1;
+  border-color: var(--ok);
+  transform: translateX(3px);
+}
+
+.pikmin-safe-step.is-green.active {
+  background: var(--ok-soft);
+}
+
+.pikmin-safe-step > span {
+  font-size: 18px;
+}
+
+.pikmin-safe-step div {
+  display: flex;
+  flex-direction: column;
+}
+
+.pikmin-safe-step small {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.pikmin-match-diagram {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.pikmin-match-pill {
+  width: 100%;
+  text-align: center;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.pikmin-match-pill.highlight {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.pikmin-match-op {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink-3);
+}
+
+.pikmin-match-result {
+  width: 100%;
+  text-align: center;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ok);
+}
+
+.pikmin-battle-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pikmin-battle-svg {
+  width: 100%;
+  max-height: 170px;
+  display: block;
+}
+
+.pikmin-battle-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.pikmin-ab-rotation {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pikmin-ab-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pikmin-ab-card.is-active {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pikmin-ab-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.pikmin-ab-tags {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+/* Heart Growth Animator */
+.pikmin-hearts-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pikmin-hearts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.pikmin-heart-dot {
+  border: none;
+  background: transparent;
+  padding: 2px;
+  font-size: 16px;
+  opacity: 0.22;
+  cursor: pointer;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.pikmin-heart-dot.filled {
+  opacity: 1;
+  transform: scale(1.12);
+}
+
+.pikmin-heart-divider {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 800;
+}
+
+.pikmin-heart-power-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.pikmin-heart-power-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #ef4444;
+  transition: width 0.35s ease, background 0.35s ease;
+}
+
+.pikmin-heart-power-fill.is-gold {
+  background: linear-gradient(90deg, #ef4444 0%, #f59e0b 45%, #eab308 100%);
+}
+
+.pikmin-heart-stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.pikmin-feed-cycle {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.pikmin-feed-node {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  padding: 6px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  cursor: pointer;
+  font-size: 11px;
+  opacity: 0.58;
+  transition: all 0.2s ease;
+}
+
+.pikmin-feed-node.active {
+  opacity: 1;
+  transform: translateY(-2px);
+  border-color: var(--ok);
+}
+
+.pikmin-feed-node.is-peak.active {
+  background: #ecfdf5;
+  border-color: #10b981;
+  color: #047857;
+}
+
+.pikmin-feed-node.is-bald.active {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #b91c1c;
+}
+
+.pikmin-feed-icon {
+  font-size: 15px;
+}
+
+.pikmin-feed-node small {
+  font-size: 9.5px;
+}
+
+.pikmin-gain-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pikmin-gain-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pikmin-gain-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.pikmin-gain-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.pikmin-gain-track span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.pikmin-color-ratio-card.compact {
+  padding: 9px 10px;
+}
+
+.pikmin-base-power-grid.compact {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 720px) {
+  .pikmin-base-power-grid.compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ── Secret Caves Q&A Cards, Decor Catalog Links & Mushroom Table ── */
+.pikmin-qa-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pikmin-qa-grid.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .pikmin-qa-grid,
+  .pikmin-qa-grid.three-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pikmin-qa-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pikmin-qa-card.is-play {
+  border-top: 3px solid var(--ok);
+}
+
+.pikmin-qa-card h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.pikmin-qa-card p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.pikmin-cal12-cell.static {
+  cursor: default;
+}
+
+.pikmin-cal12-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.pikmin-decor-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: all 0.14s ease;
+}
+
+.pikmin-decor-link-pill:hover {
+  border-color: var(--ok);
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pikmin-decor-link-pill.is-current {
+  border-color: var(--ok-border);
+  background: #ffffff;
+  color: var(--ok);
+}
+
+.pikmin-monthly-boost-card.is-link,
+.pikmin-top10-card.is-link {
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.pikmin-monthly-boost-card.is-link:hover,
+.pikmin-top10-card.is-link:hover {
+  border-color: var(--ok);
+  transform: translateY(-1px);
+}
+
+.pikmin-low-ww-callout {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-1);
+}
+
+@media (max-width: 960px) {
+  .pikmin-low-ww-callout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pikmin-mush-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.pikmin-mush-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.pikmin-mush-table th,
+.pikmin-mush-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.pikmin-mush-table th {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  background: var(--bg-canvas);
+}
+
+.pikmin-mush-restrict {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.pikmin-mush-restrict.strict {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.pikmin-mush-restrict.flex {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}

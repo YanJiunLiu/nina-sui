@@ -51,7 +51,6 @@ use crate::jira::{
 };
 use crate::mcp::{
     ask_antigravity_gemini, fetch_agy_live_status, install_mcp_config, mcp_install_status,
-    run_one_click_mcp_sync,
 };
 use crate::pikmin::{load_pikmin_data, reset_pikmin_data, save_pikmin_data, PikminHubData};
 use crate::remote_sources::{RemoteSourceInput, RemoteSourceManager};
@@ -338,6 +337,10 @@ pub fn build_router(
             post(handle_remote_sources_test),
         )
         .route(
+            "/api/remote-sources/browse",
+            post(handle_remote_sources_browse),
+        )
+        .route(
             "/api/remote-sources/:id",
             put(handle_remote_sources_update).delete(handle_remote_sources_delete),
         )
@@ -429,12 +432,24 @@ pub fn build_router(
             "/api/custom-tabs/:id/data",
             get(handle_custom_tabs_data_get).put(handle_custom_tabs_data_put),
         )
-        // 皮克敏最新資訊 API（當月活動、活動香菇、5 Layer 飾品工作力排行）
+        // 皮克敏最新資訊 API（當月活動、活動香菇、飾品排行、詢問 Gemini 4 階段改版）
         .route(
             "/api/pikmin",
             get(handle_pikmin_get).put(handle_pikmin_put),
         )
         .route("/api/pikmin/reset", post(handle_pikmin_reset))
+        .route(
+            "/api/pikmin/gemini-refresh",
+            post(handle_pikmin_gemini_refresh),
+        )
+        .route(
+            "/api/pikmin/gemini-discuss",
+            post(handle_pikmin_gemini_discuss),
+        )
+        .route(
+            "/api/pikmin/plan/execute",
+            post(handle_pikmin_plan_execute),
+        )
         // 公司自架 Jira 連線與卡片整理／回寫 API
         .route(
             "/api/jira/config",
@@ -480,11 +495,27 @@ pub fn build_router(
         .route("/api/gcal/categories/:id", delete(handle_gcal_category_delete))
         .route("/api/gcal/events", post(handle_gcal_event_create))
         .route("/api/gcal/events/:id", delete(handle_gcal_event_delete))
-        // Google Drive 手動同步 API（以 Antigravity Gemini + MCP + 官方外掛為中心，絕不自動）
+        // 獨立原生 Google OAuth 2.0 登入、官方權限表與進度條 API（不再綁定 Antigravity）
+        .route("/api/google/auth/status", get(handle_google_auth_status_get))
+        .route("/api/google/auth/config", put(handle_google_auth_config_put))
+        .route("/api/google/oauth/start", post(handle_google_oauth_start))
+        .route("/api/google/oauth/callback", get(handle_google_oauth_callback))
+        .route("/api/google/auth/logout", post(handle_google_auth_logout))
+        .route("/api/gdrive/sync/progress", get(handle_gdrive_sync_progress))
+        // 統一加密隱私金鑰保險箱 API（AES-256-GCM + PBKDF2，隨 Google Drive 1:1 加密同步）
+        .route("/api/vault/status", get(handle_vault_status))
+        .route("/api/vault/init", post(handle_vault_init))
+        .route("/api/vault/unlock", post(handle_vault_unlock))
+        .route("/api/vault/lock", post(handle_vault_lock))
+        .route("/api/vault/change-passphrase", post(handle_vault_change_passphrase))
+        .route("/api/vault/import-local", post(handle_vault_import_local))
+        .route("/api/vault/secrets", post(handle_vault_upsert_secret))
+        .route("/api/vault/secrets/:id", delete(handle_vault_delete_secret))
+        // Google Drive 統一同步 API（nina-sui/{zdoc, wiki-doc, schema}，純手動＋嚴格 Google 登入守門）
         .route("/api/gdrive/plan", get(handle_gdrive_plan))
         .route("/api/gdrive/config", put(handle_gdrive_config))
         .route("/api/gdrive/mark-synced", post(handle_gdrive_mark_synced))
-        // nina-sui 本機 MCP Server 狀態、一鍵註冊與一鍵驅動同步 API
+        // nina-sui 本機 MCP Server 狀態與 Google 同步 API（改由原生 Google OAuth 守門執行）
         .route("/api/mcp/status", get(handle_mcp_status))
         .route("/api/mcp/install", post(handle_mcp_install))
         .route("/api/mcp/sync/calendar", post(handle_mcp_sync_calendar))
@@ -494,10 +525,15 @@ pub fn build_router(
             post(handle_mcp_sync_gdrive_restore),
         )
         .route("/api/mcp/sync/all", post(handle_mcp_sync_all))
-        // 跨端 nina-sui-wiki 知識庫同步與遠端回寫 Inbox API
+        // 跨端統一 Wiki-Doc API（可擴充架構：本次實作 GitLab Provider，預留 Jira Provider）
         .route("/api/wiki/templates", get(handle_wiki_templates))
         .route("/api/wiki/sync", post(handle_wiki_sync))
         .route("/api/wiki/pull-inbox", post(handle_wiki_pull_inbox))
+        .route("/api/wiki/gitlab/status", get(handle_wiki_gitlab_status))
+        .route("/api/wiki/gitlab/selection", put(handle_wiki_gitlab_selection))
+        .route("/api/wiki/gitlab/build", post(handle_wiki_gitlab_build))
+        .route("/api/wiki/gitlab/progress", get(handle_wiki_gitlab_progress))
+        .route("/api/wiki/gitlab/doc/:slug", get(handle_wiki_gitlab_doc))
         // Gemini Token 盈餘與倒數統計 API
         .route("/api/gemini/token-quota", get(handle_gemini_token_quota_get))
         .route(
@@ -549,6 +585,8 @@ pub async fn start_web_server_with_options(
     antigravity_home: Option<PathBuf>,
     static_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // 確保 `<repo_root>/nina-sui-data/{zdoc,wiki-doc,schema,vault}` 存在並無痛遷移舊資料
+    crate::settings::ensure_unified_data_layout(repo_root);
     let (app, state) = build_router(repo_root, antigravity_home, static_dir, true);
 
     // 當 nina-sui 與 Antigravity 皆已啟動／就緒時自動掛載 Hooks，後續背景監控也會持續自動偵測
@@ -556,8 +594,12 @@ pub async fn start_web_server_with_options(
     state.live.enable_auto_hook(server_url);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    println!("🌐 nina-sui Antigravity Companion 已啟動：http://127.0.0.1:{port}");
+    println!("🌐 nina-sui 已啟動：http://127.0.0.1:{port}");
     println!("   工作目錄：{}", repo_root.display());
+    println!(
+        "   統一同步目錄：{}",
+        crate::settings::unified_data_root(repo_root).display()
+    );
     if let Some(agy) = state.static_store.antigravity_home() {
         println!("   Antigravity 目錄：{}", agy.display());
     }
@@ -954,13 +996,43 @@ async fn handle_static_upload(
     }
 }
 
+fn json_with_etag<T: serde::Serialize>(headers: &axum::http::HeaderMap, value: &T) -> Response {
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return Json(value).into_response();
+    };
+    let tag = format!("\"{}\"", crate::gdrive_sync::content_fingerprint(&bytes));
+    let etag_val = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if inm.trim() == tag {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, etag_val),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                ],
+            )
+                .into_response();
+        }
+    }
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            (header::ETAG, etag_val),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 /// GET /api/calendar?month=YYYY-MM
 async fn handle_calendar_month(
+    headers: axum::http::HeaderMap,
     Query(query): Query<CalendarMonthQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     match get_month_records(&state.repo_root, query.month.as_deref()) {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => json_with_etag(&headers, &resp),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
     }
 }
@@ -999,12 +1071,15 @@ async fn handle_calendar_routines_put(
     }
 }
 
-/// POST /api/calendar/grill
+/// POST /api/calendar/grill（統一由 nina-sui Google 帳號 + generative-language Scope 守門）
 async fn handle_calendar_grill(
     State(state): State<Arc<AppState>>,
     Json(req): Json<GrillWorkTaskRequest>,
-) -> impl IntoResponse {
-    Json(run_gemini_grill(&state.repo_root, req).await)
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
+    Json(run_gemini_grill(&state.repo_root, req).await).into_response()
 }
 
 /// POST /api/calendar/sync-jira（將 In Progress Jira 單卡與關聯同步至每日工作清單，Done 單卡自動打勾）
@@ -1055,8 +1130,12 @@ async fn handle_calendar_gemini_config_put(
 }
 
 /// GET /api/pikmin
-async fn handle_pikmin_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(load_pikmin_data(&state.repo_root))
+async fn handle_pikmin_get(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let data = load_pikmin_data(&state.repo_root);
+    json_with_etag(&headers, &data)
 }
 
 /// PUT /api/pikmin
@@ -1082,6 +1161,43 @@ async fn handle_pikmin_reset(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+/// POST /api/pikmin/gemini-refresh（直接透過已登入 Google 帳號呼叫 Gemini API 更新皮克敏資料）
+async fn handle_pikmin_gemini_refresh(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<crate::pikmin::PikminGeminiRefreshRequest>>,
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match crate::pikmin::refresh_pikmin_monthly_with_gemini(&state.repo_root, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// POST /api/pikmin/gemini-discuss（參考 Jira 4 階段討論 → Implementation Plan）
+async fn handle_pikmin_gemini_discuss(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::pikmin::PikminGeminiDiscussRequest>,
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
+    Json(crate::pikmin::run_pikmin_gemini_discuss(&state.repo_root, req).await).into_response()
+}
+
+/// POST /api/pikmin/plan/execute（確認並執行皮克敏 Implementation Plan）
+async fn handle_pikmin_plan_execute(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::pikmin::ExecutePikminPlanRequest>,
+) -> Response {
+    match crate::pikmin::execute_pikmin_plan(&state.repo_root, req) {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
 /// GET /api/jira/config
 async fn handle_jira_config_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(get_jira_config_public(&state.repo_root))
@@ -1093,7 +1209,10 @@ async fn handle_jira_config_put(
     Json(req): Json<UpdateJiraConfigRequest>,
 ) -> Response {
     match update_jira_config(&state.repo_root, req) {
-        Ok(cfg) => Json(cfg).into_response(),
+        Ok(cfg) => {
+            let _ = crate::vault::sync_from_local_if_unlocked(&state.repo_root);
+            Json(cfg).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
     }
 }
@@ -1107,8 +1226,11 @@ async fn handle_jira_test(State(state): State<Arc<AppState>>) -> impl IntoRespon
 async fn handle_jira_gemini_discuss(
     State(state): State<Arc<AppState>>,
     Json(req): Json<JiraGeminiDiscussRequest>,
-) -> impl IntoResponse {
-    Json(run_jira_gemini_discuss(&state.repo_root, req).await)
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
+    Json(run_jira_gemini_discuss(&state.repo_root, req).await).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1430,7 +1552,7 @@ async fn handle_mcp_install(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// POST /api/mcp/sync/calendar（一鍵驅動 Antigravity MCP 同步 Google Calendar）
+/// POST /api/mcp/sync/calendar（獨立原生 Google Calendar v3 API ＋ 嚴格 Google 登入與權限守門）
 async fn handle_mcp_sync_calendar(
     State(state): State<Arc<AppState>>,
     body: Bytes,
@@ -1440,15 +1562,18 @@ async fn handle_mcp_sync_calendar(
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    let res = run_one_click_mcp_sync(&state.repo_root, "calendar", req.month.as_deref(), None).await;
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    match crate::google_auth::run_native_google_calendar_sync(
+        &state.repo_root,
+        req.month.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => google_auth_error_response(err),
     }
 }
 
-/// POST /api/mcp/sync/gdrive（一鍵驅動 Antigravity MCP 手動上傳 zdoc 至 Google Drive）
+/// POST /api/mcp/sync/gdrive（統一同步 nina-sui/{zdoc, wiki-doc, schema} 至 Google Drive，嚴格守門）
 async fn handle_mcp_sync_gdrive(
     State(state): State<Arc<AppState>>,
     body: Bytes,
@@ -1458,15 +1583,20 @@ async fn handle_mcp_sync_gdrive(
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    let res = run_one_click_mcp_sync(&state.repo_root, "gdrive", None, req.groups.as_deref()).await;
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_unified_google_drive_sync(
+        &state.repo_root,
+        &zdoc_root,
+        req.groups.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => google_auth_error_response(err),
     }
 }
 
-/// POST /api/mcp/sync/all（一鍵同步 Google Calendar 與 Google Drive）
+/// POST /api/mcp/sync/all（同步 Google Calendar ＋ 統一 Google Drive）
 async fn handle_mcp_sync_all(
     State(state): State<Arc<AppState>>,
     body: Bytes,
@@ -1476,11 +1606,19 @@ async fn handle_mcp_sync_all(
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    let res = run_one_click_mcp_sync(&state.repo_root, "all", req.month.as_deref(), None).await;
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    if let Err(err) = crate::google_auth::run_native_google_calendar_sync(
+        &state.repo_root,
+        req.month.as_deref(),
+    )
+    .await
+    {
+        return google_auth_error_response(err);
+    }
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_unified_google_drive_sync(&state.repo_root, &zdoc_root, None).await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => google_auth_error_response(err),
     }
 }
 
@@ -1716,6 +1854,17 @@ async fn handle_remote_sources_test(
     Json(req): Json<RemoteSourceInput>,
 ) -> impl IntoResponse {
     Json(state.remote_sources.test_connection(req).await)
+}
+
+/// POST /api/remote-sources/browse（SSH 遠端資料夾視窗化瀏覽）
+async fn handle_remote_sources_browse(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::remote_sources::RemoteBrowseRequest>,
+) -> Response {
+    match state.remote_sources.browse_remote_dir(req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
 }
 
 /// POST /api/remote-sources/{id}/refresh
@@ -2023,11 +2172,9 @@ async fn handle_calendar_report_slides(
     State(state): State<Arc<AppState>>,
     Json(req): Json<crate::mcp::GoogleSlidesReportRequest>,
 ) -> impl IntoResponse {
-    let res = crate::mcp::run_google_slides_report(&state.repo_root, req).await;
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    match crate::google_auth::run_native_google_slides_report(&state.repo_root, &req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => google_auth_error_response(err),
     }
 }
 
@@ -2062,7 +2209,10 @@ async fn handle_gitlab_config_put(
     Json(req): Json<crate::gitlab::UpdateGitLabConfigRequest>,
 ) -> impl IntoResponse {
     match crate::gitlab::update_gitlab_config(&state.repo_root, req) {
-        Ok(cfg) => Json(cfg).into_response(),
+        Ok(cfg) => {
+            let _ = crate::vault::sync_from_local_if_unlocked(&state.repo_root);
+            Json(cfg).into_response()
+        }
         Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
     }
 }
@@ -2344,56 +2494,278 @@ async fn handle_custom_tabs_data_put(
 async fn handle_custom_tabs_gemini_discuss(
     State(state): State<Arc<AppState>>,
     Json(req): Json<crate::custom_tabs::CustomTabGeminiDiscussRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
     Json(crate::custom_tabs::run_custom_tab_gemini_discuss(&state.repo_root, req).await)
+        .into_response()
 }
 
 async fn handle_custom_tabs_plan_execute(
     State(state): State<Arc<AppState>>,
     Json(req): Json<crate::custom_tabs::ExecuteCustomTabPlanRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Err(err) = crate::google_auth::check_google_feature_guard(&state.repo_root, "gemini") {
+        return google_auth_error_response(err);
+    }
     match crate::custom_tabs::execute_custom_tab_plan(&state.repo_root, req).await {
         Ok(resp) => Json(resp).into_response(),
         Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
     }
 }
 
-// ── Google Drive Pull Restore Handler ──────────────────────────────────────
+// ── Google Drive Pull Restore & Unified Wiki-Doc Handlers ──────────────────
+
+fn google_auth_error_response(err: crate::google_auth::GoogleAuthError) -> Response {
+    let status = match err {
+        crate::google_auth::GoogleAuthError::NotSignedIn(_) => StatusCode::UNAUTHORIZED,
+        crate::google_auth::GoogleAuthError::MissingScope { .. } => StatusCode::FORBIDDEN,
+        crate::google_auth::GoogleAuthError::ApiError(_) => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(json!({
+            "ok": false,
+            "code": err.code(),
+            "error": err.message(),
+            "message": err.message(),
+            "requiredScopes": err.required_scopes(),
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_google_auth_status_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::google_auth::get_google_auth_status_public(
+        &state.repo_root,
+    ))
+}
+
+async fn handle_google_auth_config_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::google_auth::UpdateGoogleAuthConfigRequest>,
+) -> impl IntoResponse {
+    match crate::google_auth::update_google_auth_config(&state.repo_root, req) {
+        Ok(status) => {
+            let _ = crate::vault::sync_from_local_if_unlocked(&state.repo_root);
+            Json(status).into_response()
+        }
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+// ── Unified Encrypted Privacy Vault Handlers ────────────────────────────────
+
+async fn handle_vault_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::vault::get_vault_status(&state.repo_root))
+}
+
+async fn handle_vault_init(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::vault::VaultInitRequest>,
+) -> impl IntoResponse {
+    match crate::vault::init_vault(&state.repo_root, req) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_vault_unlock(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::vault::VaultUnlockRequest>,
+) -> impl IntoResponse {
+    match crate::vault::unlock_vault(&state.repo_root, &req.passphrase) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_vault_lock(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::vault::lock_vault(&state.repo_root))
+}
+
+async fn handle_vault_change_passphrase(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::vault::VaultChangePassphraseRequest>,
+) -> impl IntoResponse {
+    match crate::vault::change_vault_passphrase(&state.repo_root, req) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_vault_import_local(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::vault::import_local_into_unlocked_vault(&state.repo_root) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_vault_upsert_secret(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::vault::UpsertCustomSecretRequest>,
+) -> impl IntoResponse {
+    match crate::vault::upsert_custom_secret(&state.repo_root, req) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_vault_delete_secret(
+    AxumPath(id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    match crate::vault::delete_custom_secret(&state.repo_root, &id) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_google_oauth_start(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<crate::google_auth::StartGoogleOAuthRequest>>,
+) -> impl IntoResponse {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match crate::google_auth::start_google_oauth_flow(&state.repo_root, req) {
+        Ok(resp) => Json(resp).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleOAuthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+async fn handle_google_oauth_callback(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GoogleOAuthCallbackQuery>,
+) -> impl IntoResponse {
+    let render_html = |ok: bool, title: &str, detail: &str| {
+        let color = if ok { "#059669" } else { "#dc2626" };
+        let html = format!(
+            "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"/><title>{title}</title>\
+             <style>body{{font-family:system-ui,-apple-system,sans-serif;background:#faf7f2;color:#26211d;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}}\
+             .card{{background:#fff;border:1px solid #e6dfd5;border-radius:16px;padding:28px 32px;max-width:480px;box-shadow:0 12px 30px rgba(0,0,0,.06);}}\
+             h1{{font-size:20px;margin:0 0 10px;color:{color};}}p{{font-size:14px;line-height:1.6;margin:0 0 18px;color:#57534e;}}\
+             a{{display:inline-block;padding:8px 16px;border-radius:10px;background:#a04a2a;color:#fff;text-decoration:none;font-size:13px;font-weight:600;}}</style></head>\
+             <body><div class=\"card\"><h1>{title}</h1><p>{detail}</p><a href=\"/\">返回 nina-sui</a></div>\
+             <script>try{{if(window.opener){{window.opener.postMessage({{type:'nina-google-auth-updated',ok:{}}},'*');setTimeout(()=>window.close(),1200);}}}}catch(e){{}}</script></body></html>",
+            if ok { "true" } else { "false" }
+        );
+        (
+            if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST },
+            [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+            html,
+        )
+    };
+
+    if let Some(err) = q.error.filter(|s| !s.trim().is_empty()) {
+        return render_html(false, "Google 授權已取消或失敗", &format!("Google 回傳錯誤：{err}"));
+    }
+    let (Some(code), Some(st)) = (q.code, q.state) else {
+        return render_html(false, "缺少 OAuth 參數", "缺少授權碼（code）或 state，請重新由 nina-sui 設定發起登入。");
+    };
+
+    match crate::google_auth::complete_google_oauth_callback(&state.repo_root, &code, &st).await {
+        Ok(status) => {
+            let email = status.email.unwrap_or_else(|| "您的 Google 帳號".to_string());
+            render_html(
+                true,
+                "✓ 已成功登入 Google 帳號",
+                &format!("已連結 {email}（授權 {} 項官方權限），此視窗將自動關閉並更新 nina-sui。", status.granted_scopes.len()),
+            )
+        }
+        Err(msg) => render_html(false, "完成 Google 登入失敗", &msg),
+    }
+}
+
+async fn handle_google_auth_logout(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::google_auth::logout_google_account(&state.repo_root).await {
+        Ok(status) => Json(status).into_response(),
+        Err(msg) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_gdrive_sync_progress() -> impl IntoResponse {
+    Json(crate::google_auth::get_drive_sync_progress())
+}
 
 async fn handle_mcp_sync_gdrive_restore(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "gdrive-restore", None, None).await;
-    state.static_store.invalidate_cache();
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_unified_google_drive_restore(&state.repo_root, &zdoc_root).await {
+        Ok(res) => {
+            state.static_store.invalidate_cache();
+            Json(res).into_response()
+        }
+        Err(err) => google_auth_error_response(err),
     }
 }
 
-// ── Cross-Device nina-sui-wiki Hub Handlers ────────────────────────────────
+// ── Cross-Device nina-sui-wiki & Extensible Wiki-Doc Hub Handlers ──────────
 
 async fn handle_wiki_templates(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(crate::gdrive_sync::build_wiki_templates(&state.repo_root))
 }
 
 async fn handle_wiki_sync(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "wiki", None, None).await;
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_unified_google_drive_sync(&state.repo_root, &zdoc_root, None)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => google_auth_error_response(err),
     }
 }
 
 async fn handle_wiki_pull_inbox(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let res = crate::mcp::run_one_click_mcp_sync(&state.repo_root, "wiki-pull", None, None).await;
-    state.static_store.invalidate_cache();
-    if res.ok {
-        Json(res).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_pull_wiki_inbox_native(&state.repo_root, &zdoc_root).await {
+        Ok(res) => {
+            state.static_store.invalidate_cache();
+            Json(res).into_response()
+        }
+        Err(err) => google_auth_error_response(err),
+    }
+}
+
+async fn handle_wiki_gitlab_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::wiki_hub::get_gitlab_wiki_status(&state.repo_root))
+}
+
+async fn handle_wiki_gitlab_selection(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::wiki_hub::UpdateGitLabWikiSelectionRequest>,
+) -> impl IntoResponse {
+    match crate::wiki_hub::update_gitlab_wiki_selection(&state.repo_root, req.projects) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_wiki_gitlab_build(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::wiki_hub::build_gitlab_wiki_docs(&state.repo_root).await {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_wiki_gitlab_progress() -> impl IntoResponse {
+    Json(crate::wiki_hub::get_gitlab_wiki_progress())
+}
+
+async fn handle_wiki_gitlab_doc(
+    State(state): State<Arc<AppState>>,
+    AxumPath(slug): AxumPath<String>,
+) -> impl IntoResponse {
+    match crate::wiki_hub::read_gitlab_wiki_project_doc(&state.repo_root, &slug) {
+        Ok(content) => Json(json!({ "slug": slug, "content": content })).into_response(),
+        Err(msg) => (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response(),
     }
 }
 

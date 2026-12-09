@@ -36,7 +36,7 @@ import type {
   CustomTabDetail,
   CustomTabManifest,
   GDriveSyncPlan,
-  GoogleAccountStatus,
+  GoogleAuthStatusPublic,
   HooksInstallStatus,
   LiveCaptureSnapshot,
   StaticTreeNode,
@@ -104,8 +104,9 @@ export const App: React.FC = () => {
   );
   const [hooksStatus, setHooksStatus] = useState<HooksInstallStatus | null>(null);
   const [gdrivePlan, setGdrivePlan] = useState<GDriveSyncPlan | null>(null);
-  const [googleAccount, setGoogleAccount] = useState<GoogleAccountStatus | null>(null);
+  const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatusPublic | null>(null);
   const [checkingGoogle, setCheckingGoogle] = useState(false);
+  const [startingGoogleOAuth, setStartingGoogleOAuth] = useState(false);
   const [googleAlertDismissed, setGoogleAlertDismissed] = useState(false);
   const [googlePopoverOpen, setGooglePopoverOpen] = useState(false);
   const [loadingStatic, setLoadingStatic] = useState<boolean>(() => !readSessionCache('nina_tree_cache'));
@@ -126,7 +127,7 @@ export const App: React.FC = () => {
   const [liveSnapshot, setLiveSnapshot] = useState<LiveCaptureSnapshot | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('antigravity');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('google');
   const [gdriveOpen, setGdriveOpen] = useState(false);
   const [focusJiraKey, setFocusJiraKey] = useState<string | null>(null);
 
@@ -165,9 +166,15 @@ export const App: React.FC = () => {
         fetch('/api/static/outline'),
       ]);
       if (treeRes.ok) {
-        const t = await treeRes.json();
+        const t: StaticTreeResponse = await treeRes.json();
         setTree(t);
         writeSessionCache('nina_tree_cache', t);
+        if (t.antigravityConnected) {
+          void fetch('/api/hooks/status')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((v) => v && setHooksStatus(v))
+            .catch(() => {});
+        }
       }
       if (outlineRes.ok) {
         const o = await outlineRes.json();
@@ -181,17 +188,13 @@ export const App: React.FC = () => {
     }
 
     // Background non-blocking status probes (never delay initial UI render!)
-    void fetch('/api/hooks/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((v) => v && setHooksStatus(v))
-      .catch(() => {});
     void fetch('/api/gdrive/plan')
       .then((r) => (r.ok ? r.json() : null))
       .then((v) => v && setGdrivePlan(v))
       .catch(() => {});
-    void fetch('/api/antigravity/account-status')
+    void fetch('/api/google/auth/status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((v) => v && setGoogleAccount(v))
+      .then((v: GoogleAuthStatusPublic | null) => v && setGoogleAuth(v))
       .catch(() => {});
     void loadCustomTabs();
   }, [loadCustomTabs]);
@@ -199,37 +202,34 @@ export const App: React.FC = () => {
   const handleRecheckGoogleAccount = useCallback(async () => {
     setCheckingGoogle(true);
     try {
-      const res = await fetch('/api/antigravity/account-status?force=1');
+      const res = await fetch('/api/google/auth/status');
       if (res.ok) {
-        const status: GoogleAccountStatus = await res.json();
-        setGoogleAccount(status);
-        if (status.connected) {
+        const status: GoogleAuthStatusPublic = await res.json();
+        setGoogleAuth(status);
+        if (status.signedIn) {
           setGoogleAlertDismissed(false);
-          notify(status.message || 'Google 帳號已連線');
+          notify(`已登入 Google 帳號：${status.email}`);
         } else {
-          notify(status.message || '尚未偵測到 Antigravity Google 帳號連線', true);
+          notify('尚未登入 nina-sui Google 帳號，Google 相關功能已鎖定', true);
         }
       }
     } catch {
-      notify('檢查 Google 帳號連線失敗', true);
+      notify('檢查 Google 帳號狀態失敗', true);
     } finally {
       setCheckingGoogle(false);
     }
   }, [notify]);
 
+  // Listen for OAuth popup completion postMessage
   useEffect(() => {
-    const nextAcct = liveSnapshot?.googleAccount;
-    if (!nextAcct) return;
-    setGoogleAccount((prev) => {
-      if (
-        prev &&
-        (prev.checkedSource === 'antigravity-agy' || prev.checkedSource === 'host-bridge')
-      ) {
-        return prev;
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data && ev.data.type === 'nina-google-auth-updated') {
+        void handleRecheckGoogleAccount();
       }
-      return nextAcct;
-    });
-  }, [liveSnapshot]);
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [handleRecheckGoogleAccount]);
 
   useEffect(() => {
     fetchStaticData();
@@ -242,10 +242,66 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('click', close);
   }, [googlePopoverOpen]);
 
-  const handleOpenSettings = useCallback((tab: SettingsTab = 'antigravity') => {
+  const handleOpenSettings = useCallback((tab: SettingsTab = 'google') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   }, []);
+
+  /**
+   * 一鍵彈窗登入 Google 帳號：
+   * 點選「登入 Google」→ 直接彈出 Google 官方登入分頁 → 登入完成後透過 postMessage 自動關閉並解鎖全站功能。
+   * 僅當本機尚未設定任何 OAuth Client ID（未設環境變數也未儲存設定）時，引導前往設定頁一次性填入。
+   */
+  const handleQuickGoogleLogin = useCallback(async () => {
+    setGooglePopoverOpen(false);
+    setStartingGoogleOAuth(true);
+    try {
+      const res = await fetch('/api/google/oauth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          redirectUri: `${window.location.origin}/api/google/oauth/callback`,
+        }),
+      });
+      if (!res.ok) {
+        let msg = '尚未設定 Google OAuth Client ID，請於設定中完成一次性設定';
+        try {
+          const j = (await res.json()) as { error?: string };
+          if (j?.error) msg = j.error;
+        } catch {
+          // ignore
+        }
+        notify(msg, true);
+        handleOpenSettings('google');
+        return;
+      }
+      const data = (await res.json()) as { authUrl: string };
+      const popup = window.open(data.authUrl, 'nina_google_oauth', 'width=540,height=680');
+      if (!popup) {
+        notify('瀏覽器封鎖了彈出分頁，請允許此網站彈出視窗後再點一次「登入 Google」', true);
+      } else {
+        notify('已開啟 Google 登入分頁，請於新分頁完成登入授權');
+      }
+    } catch {
+      notify('啟動 Google 登入分頁失敗，請確認本機服務是否運作中', true);
+    } finally {
+      setStartingGoogleOAuth(false);
+    }
+  }, [handleOpenSettings, notify]);
+
+  const handleLogoutGoogleQuick = useCallback(async () => {
+    setGooglePopoverOpen(false);
+    try {
+      const res = await fetch('/api/google/auth/logout', { method: 'POST' });
+      if (res.ok) {
+        const updated: GoogleAuthStatusPublic = await res.json();
+        setGoogleAuth(updated);
+        notify('已登出 Google 帳號，所有 Google 與 Gemini 功能已重新上鎖');
+      }
+    } catch {
+      notify('登出 Google 帳號失敗', true);
+    }
+  }, [notify]);
 
   const chapterNavItems = useMemo<ChapterNavItem[]>(() => {
     if (!tree) return [];
@@ -343,13 +399,31 @@ export const App: React.FC = () => {
   const liveLabel =
     runningCount > 0 ? `Antigravity 即時動態 (${runningCount})` : 'Antigravity 即時動態';
 
-  const googleConnected = googleAccount?.connected ?? false;
-  const googleEmail = googleAccount?.accountEmail ?? null;
-  const googlePillText = !googleAccount
-    ? 'Google 檢查中'
-    : googleConnected
-      ? googleEmail || 'Google 已連線'
-      : 'Google 未登入';
+  const antigravityAvailable = Boolean(tree?.antigravityConnected);
+  const googleConnected = Boolean(googleAuth?.signedIn);
+  const googleEmail = googleAuth?.email ?? null;
+  const canUseGoogleDrive = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.drive);
+  const canUseGemini = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.gemini);
+  const googlePillText = startingGoogleOAuth
+    ? '開啟登入頁...'
+    : !googleAuth
+      ? 'Google 檢查中'
+      : googleConnected
+        ? googleEmail || 'Google 已登入'
+        : '登入 Google';
+
+  const ensureGeminiReady = useCallback((): boolean => {
+    if (!googleAuth?.signedIn) {
+      void handleQuickGoogleLogin();
+      return false;
+    }
+    if (!googleAuth.capabilities.gemini) {
+      notify('尚未授權 Gemini AI（generative-language）權限，請勾選後點擊更新權限', true);
+      handleOpenSettings('google');
+      return false;
+    }
+    return true;
+  }, [googleAuth, handleOpenSettings, handleQuickGoogleLogin, notify]);
 
   return (
     <div className="app-shell">
@@ -450,24 +524,29 @@ export const App: React.FC = () => {
             })}
             <button
               type="button"
-              className="nav-tab is-add-tab"
+              className={`nav-tab is-add-tab ${!canUseGemini ? 'is-google-locked' : ''}`}
               onClick={() => {
+                if (!ensureGeminiReady()) return;
                 setEditingCustomTab(null);
                 setTabBuilderOpen(true);
               }}
-              title="與 Gemini 對話建立新分頁（0 秒即時渲染）"
+              title={
+                canUseGemini
+                  ? '與 Gemini 對話建立新分頁（0 秒即時渲染）'
+                  : '🔒 需先登入 Google 帳號並授權 Gemini AI 權限'
+              }
               aria-label="新增自訂分頁"
             >
-              <IconPlus size={14} />
+              {canUseGemini ? <IconPlus size={14} /> : <span style={{ fontSize: 12 }}>🔒+</span>}
             </button>
           </nav>
         </div>
 
         <div className="topbar-right">
-          {/* Always-visible Gemini Token Surplus Pill */}
-          <TokenQuotaPill onNotify={notify} />
+          {/* 自動偵測：本機找得到 Antigravity 才顯示 Token 盈餘膠囊，找不到就不顯示 */}
+          {antigravityAvailable && <TokenQuotaPill onNotify={notify} />}
 
-          {/* Always-visible Google Account Connection & Identity Pill */}
+          {/* Standalone Google Account Pill（未登入點選「登入 Google」直接彈出 Google 登入分頁） */}
           <div
             className="google-pill-wrap"
             onClick={(e) => e.stopPropagation()}
@@ -475,33 +554,36 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`google-account-pill ${
-                !googleAccount ? 'checking' : googleConnected ? 'connected' : 'disconnected'
+                !googleAuth ? 'checking' : googleConnected ? 'connected' : 'disconnected'
               }`}
-              onClick={() => setGooglePopoverOpen((v) => !v)}
+              onClick={() => {
+                if (!googleConnected) {
+                  void handleQuickGoogleLogin();
+                } else {
+                  setGooglePopoverOpen((v) => !v);
+                }
+              }}
+              disabled={startingGoogleOAuth}
               title={
-                googleAccount
-                  ? `${googleAccount.message}（來源：${googleAccount.checkedSource}）`
-                  : '檢查 Antigravity Google 帳號連線狀態'
+                googleConnected
+                  ? `已登入 Google：${googleEmail}（點擊檢視權限或登出）`
+                  : '點選「登入 Google」直接彈出 Google 官方登入分頁'
               }
             >
               <span
                 className={`status-dot ${
-                  !googleAccount ? 'idle' : googleConnected ? 'done' : 'error'
+                  !googleAuth ? 'idle' : googleConnected ? 'done' : 'error'
                 }`}
               />
               <IconUser size={13} />
               <span className="google-pill-label">{googlePillText}</span>
             </button>
 
-            {googlePopoverOpen && (
+            {googlePopoverOpen && googleConnected && (
               <div className="google-popover" role="dialog" aria-label="Google 帳號連線資訊">
                 <div className="google-popover-head">
-                  <span
-                    className={`status-dot ${googleConnected ? 'done' : 'error'}`}
-                  />
-                  <strong>
-                    {googleConnected ? 'Antigravity Google 帳號已連線' : 'Antigravity 尚未登入 Google 帳號'}
-                  </strong>
+                  <span className="status-dot done" />
+                  <strong>nina-sui Google 帳號已登入</strong>
                 </div>
 
                 <div className="google-popover-body">
@@ -512,22 +594,24 @@ export const App: React.FC = () => {
                     </div>
                   )}
                   <div className="google-popover-row">
-                    <span className="google-popover-k">連線狀態</span>
-                    <span className={`google-popover-v ${googleConnected ? 'ok' : 'err'}`}>
-                      {googleConnected ? '已登入連線' : '未偵測到登入憑證'}
+                    <span className="google-popover-k">已授權權限</span>
+                    <span className="google-popover-v ok">
+                      {`${googleAuth?.grantedScopes.length ?? 0} 項官方 Scopes`}
                     </span>
                   </div>
-                  {googleAccount?.checkedSource && (
-                    <div className="google-popover-row">
-                      <span className="google-popover-k">偵測來源</span>
-                      <span className="google-popover-v mono">{googleAccount.checkedSource}</span>
-                    </div>
-                  )}
-                  {!googleConnected && (
-                    <p className="google-popover-note">
-                      {googleAccount?.message || '請確認 Antigravity 已啟動並完成 Google 帳號登入。'}
-                    </p>
-                  )}
+                  <div className="google-popover-row">
+                    <span className="google-popover-k">已解鎖功能</span>
+                    <span className="google-popover-v">
+                      {[
+                        googleAuth?.capabilities.drive ? 'Drive' : null,
+                        googleAuth?.capabilities.calendar ? 'Calendar' : null,
+                        googleAuth?.capabilities.slides ? 'Slides' : null,
+                        googleAuth?.capabilities.gemini ? 'Gemini AI' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || '僅基本身分'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="google-popover-foot">
@@ -543,37 +627,71 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="btn-ghost btn-sm"
+                    onClick={() => void handleLogoutGoogleQuick()}
+                  >
+                    登出
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm"
                     onClick={() => {
                       setGooglePopoverOpen(false);
-                      handleOpenSettings('antigravity');
+                      handleOpenSettings('google');
                     }}
                   >
-                    開啟設定
+                    管理權限
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          <button
-            type="button"
-            className={`live-pill ${liveStatus} ${liveOpen ? 'open' : ''}`}
-            onClick={() => setLiveOpen((v) => !v)}
-            title="開啟／收合 Antigravity 即時動態抽屜（支援多任務並行監控）"
-          >
-            <span className={`status-dot ${liveStatus}`} />
-            <span>{liveLabel}</span>
-          </button>
+          {/* 自動偵測：本機找得到 Antigravity 才顯示即時動態按鈕，找不到就不顯示 */}
+          {antigravityAvailable && (
+            <button
+              type="button"
+              className={`live-pill ${liveStatus} ${liveOpen ? 'open' : ''}`}
+              onClick={() => setLiveOpen((v) => !v)}
+              title="開啟／收合 Antigravity 即時動態抽屜（支援多任務並行監控）"
+            >
+              <span className={`status-dot ${liveStatus}`} />
+              <span>{liveLabel}</span>
+            </button>
+          )}
 
           <button
             type="button"
-            className={`topbar-drive-btn ${(gdrivePlan?.pendingCount ?? 0) > 0 ? 'has-pending' : ''}`}
-            onClick={() => setGdriveOpen(true)}
-            title="Google Drive 同步與跨電腦一鍵還原（zdoc ＋ 工作區資料）"
+            className={`topbar-drive-btn ${
+              !canUseGoogleDrive
+                ? 'is-google-locked'
+                : (gdrivePlan?.pendingCount ?? 0) > 0
+                  ? 'has-pending'
+                  : ''
+            }`}
+            onClick={() => {
+              if (!googleConnected) {
+                void handleQuickGoogleLogin();
+                return;
+              }
+              if (!canUseGoogleDrive) {
+                notify(
+                  '尚未授權 Google Drive 權限，請於「設定 → Google 帳號與權限」勾選並更新權限',
+                  true
+                );
+                handleOpenSettings('google');
+                return;
+              }
+              setGdriveOpen(true);
+            }}
+            title={
+              canUseGoogleDrive
+                ? '統一同步至 Google Drive（nina-sui/ 下的 zdoc ＋ wiki-doc ＋ 骨幹 schema）'
+                : '🔒 需先登入 Google 帳號並授權 Drive 權限'
+            }
           >
             <IconCloud size={14} />
-            <span>Drive</span>
-            {(gdrivePlan?.pendingCount ?? 0) > 0 && (
+            <span>{canUseGoogleDrive ? 'Drive' : '🔒 Drive'}</span>
+            {canUseGoogleDrive && (gdrivePlan?.pendingCount ?? 0) > 0 && (
               <span className="topbar-drive-badge">{gdrivePlan?.pendingCount}</span>
             )}
           </button>
@@ -581,8 +699,8 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn-icon"
-            onClick={() => handleOpenSettings('antigravity')}
-            title="Antigravity 與 zdoc 設定"
+            onClick={() => handleOpenSettings(antigravityAvailable ? 'antigravity' : 'google')}
+            title={antigravityAvailable ? 'Antigravity、Google 與 zdoc 設定' : 'Google 帳號與系統設定'}
             aria-label="開啟設定"
           >
             <IconSettings size={16} />
@@ -590,32 +708,31 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Google Account Connection Alert Banner when Antigravity is not signed in */}
-      {googleAccount && !googleAccount.connected && !googleAlertDismissed && (
+      {/* Google Account Lockout Banner when nina-sui is not signed in */}
+      {googleAuth && !googleAuth.signedIn && !googleAlertDismissed && (
         <div className="google-auth-banner" role="alert">
           <div className="google-auth-banner-left">
             <IconAlert size={15} className="google-auth-ico" />
             <span className="google-auth-msg">
-              <strong>Google 帳號連線提醒：</strong>
-              {googleAccount.message}（請確認 Antigravity 的 Google 帳號是否已登入並連線）
+              <strong>尚未登入 Google 帳號：</strong>
+              所有 Google 服務與「詢問 Gemini」功能（Drive 統一同步／還原、跨裝置 Wiki-Doc、Google 月曆、Google Slides、Jira／皮克敏／自訂分頁 Gemini）目前均已鎖定。
             </span>
           </div>
           <div className="google-auth-banner-actions">
             <button
               type="button"
-              className="btn-secondary btn-sm"
-              onClick={handleRecheckGoogleAccount}
-              disabled={checkingGoogle}
+              className="btn-primary btn-sm"
+              onClick={() => void handleQuickGoogleLogin()}
+              disabled={startingGoogleOAuth}
             >
-              <IconRefresh size={12} />
-              {checkingGoogle ? '檢查中...' : '重新檢查連線'}
+              {startingGoogleOAuth ? '開啟登入分頁...' : '登入 Google'}
             </button>
             <button
               type="button"
               className="btn-ghost btn-sm"
-              onClick={() => handleOpenSettings('antigravity')}
+              onClick={() => handleOpenSettings('google')}
             >
-              檢查設定
+              權限與 OAuth 設定
             </button>
             <button
               type="button"
@@ -650,7 +767,14 @@ export const App: React.FC = () => {
             }}
             onRenamedPath={handleRenamedPath}
             onDeletedPath={handleDeletedPath}
-            onOpenGDriveSync={() => setGdriveOpen(true)}
+            onOpenGDriveSync={() => {
+              if (!canUseGoogleDrive) {
+                notify('Google Drive 已鎖定：請先登入您的 Google 帳號', true);
+                handleOpenSettings('google');
+                return;
+              }
+              setGdriveOpen(true);
+            }}
             onOpenSettings={handleOpenSettings}
             onNotify={notify}
           />
@@ -669,21 +793,38 @@ export const App: React.FC = () => {
               onOpenSettings={handleOpenSettings}
             />
           ) : activeTab === 'calendar' ? (
-            <CalendarView onNotify={notify} onOpenJiraIssue={handleOpenJiraIssue} />
+            <CalendarView
+              onNotify={notify}
+              onOpenJiraIssue={handleOpenJiraIssue}
+              googleAuth={googleAuth}
+              onOpenGoogleSettings={() => handleOpenSettings('google')}
+            />
           ) : activeTab === 'gitlab' ? (
             <GitLabView onNotify={notify} />
           ) : activeTab === 'pikmin' ? (
-            <PikminView onNotify={notify} />
+            <PikminView
+              onNotify={notify}
+              googleAuth={googleAuth}
+              onQuickGoogleLogin={handleQuickGoogleLogin}
+              onOpenGoogleSettings={() => handleOpenSettings('google')}
+            />
           ) : activeTab === 'jira' ? (
             <JiraView
               onNotify={notify}
               focusIssueKey={focusJiraKey}
               onConsumedFocusKey={() => setFocusJiraKey(null)}
+              googleAuth={googleAuth}
+              onQuickGoogleLogin={handleQuickGoogleLogin}
+              onOpenGoogleSettings={() => handleOpenSettings('google')}
             />
           ) : activeTab.startsWith('custom:') ? (
             <CustomTabView
               tabId={activeTab.slice('custom:'.length)}
+              googleAuth={googleAuth}
+              onQuickGoogleLogin={handleQuickGoogleLogin}
+              onOpenGoogleSettings={() => handleOpenSettings('google')}
               onEditWithGemini={(tab) => {
+                if (!ensureGeminiReady()) return;
                 setEditingCustomTab(tab);
                 setTabBuilderOpen(true);
               }}
@@ -705,16 +846,18 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Always mounted to maintain SSE status for topbar pill; renders drawer only when open */}
-        <LiveTaskPanel
-          open={liveOpen}
-          pinned={livePinned}
-          onClose={() => setLiveOpen(false)}
-          onTogglePin={() => setLivePinned((p) => !p)}
-          onOpenArtifact={handleOpenFile}
-          onLiveSnapshotChange={setLiveSnapshot}
-          onArtifactsUpdated={fetchStaticData}
-        />
+        {/* 自動偵測：本機找得到 Antigravity 才掛載即時動態抽屜與 SSE 連線，找不到則完全隱藏 */}
+        {antigravityAvailable && (
+          <LiveTaskPanel
+            open={liveOpen}
+            pinned={livePinned}
+            onClose={() => setLiveOpen(false)}
+            onTogglePin={() => setLivePinned((p) => !p)}
+            onOpenArtifact={handleOpenFile}
+            onLiveSnapshotChange={setLiveSnapshot}
+            onArtifactsUpdated={fetchStaticData}
+          />
+        )}
       </div>
 
       <SettingsModal
@@ -723,7 +866,9 @@ export const App: React.FC = () => {
         roots={tree?.roots ?? []}
         zdocGroups={tree?.zdocGroups ?? []}
         hooksStatus={hooksStatus}
-        googleAccount={googleAccount}
+        antigravityAvailable={antigravityAvailable}
+        googleAuth={googleAuth}
+        onGoogleAuthChanged={setGoogleAuth}
         onHooksStatusChange={setHooksStatus}
         onRecheckGoogleAccount={handleRecheckGoogleAccount}
         onClose={() => setSettingsOpen(false)}
@@ -735,14 +880,21 @@ export const App: React.FC = () => {
 
       <GDriveSyncModal
         open={gdriveOpen}
+        googleAuth={googleAuth}
+        onOpenGoogleSettings={() => handleOpenSettings('google')}
         onClose={() => setGdriveOpen(false)}
         onPlanUpdated={setGdrivePlan}
+        onSyncedOrRestored={() => {
+          fetchStaticData();
+          void loadCustomTabs();
+        }}
         onNotify={notify}
       />
 
       {tabBuilderOpen && (
         <TabBuilderModal
           editingTab={editingCustomTab}
+          googleSignedIn={googleConnected}
           onClose={() => {
             setTabBuilderOpen(false);
             setEditingCustomTab(null);

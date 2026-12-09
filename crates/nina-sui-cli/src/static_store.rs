@@ -13,7 +13,7 @@ use crate::antigravity::{
 };
 use crate::settings::{
     color_for_zdoc_group, resolve_user_path, FolderGroup, SettingsResponse, WorkspaceSettings,
-    GROUP_BRAIN, GROUP_CONVERSATIONS, GROUP_ZDOC_PREFIX,
+    GROUP_CONVERSATIONS, GROUP_ZDOC_PREFIX,
 };
 
 static TEMP_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -48,6 +48,8 @@ pub struct StaticTreeResponse {
     pub total_files: usize,
     pub antigravity_home: Option<String>,
     pub zdoc_root: String,
+    #[serde(default)]
+    pub unified_data_root: String,
     pub antigravity_connected: bool,
     #[serde(default)]
     pub remote_sources: Vec<crate::remote_sources::RemoteSourcePublic>,
@@ -376,7 +378,7 @@ impl StaticStore {
     pub fn is_antigravity_connected(&self) -> bool {
         self.antigravity_home()
             .as_ref()
-            .map(|p| p.join("brain").is_dir() || p.is_dir())
+            .map(|p| WorkspaceSettings::is_valid_antigravity_home(p))
             .unwrap_or(false)
     }
 
@@ -437,13 +439,19 @@ impl StaticStore {
             settings.resolve_antigravity_home(self.fallback_antigravity_home.as_deref());
         let agy_connected = resolved_agy
             .as_ref()
-            .map(|p| p.join("brain").is_dir() || p.is_dir())
+            .map(|p| WorkspaceSettings::is_valid_antigravity_home(p))
             .unwrap_or(false);
         let resolved_zdoc =
             settings.resolve_zdoc_root(&self.repo_root, self.fallback_antigravity_home.as_deref());
         let resolved_zdoc_str = resolved_zdoc
             .canonicalize()
             .unwrap_or(resolved_zdoc)
+            .to_string_lossy()
+            .to_string();
+        let unified_root = crate::settings::unified_data_root(&self.repo_root);
+        let unified_root_str = unified_root
+            .canonicalize()
+            .unwrap_or(unified_root)
             .to_string_lossy()
             .to_string();
 
@@ -459,6 +467,7 @@ impl StaticStore {
                     .to_string()
             }),
             zdoc_root: resolved_zdoc_str,
+            unified_data_root: unified_root_str,
             antigravity_connected: agy_connected,
             remote_sources: Vec::new(),
         }
@@ -1580,101 +1589,13 @@ impl StaticStore {
         Vec<ConversationEntry>,
         Vec<RootSpec>,
     ) {
-        let mut groups = vec![
-            FolderGroup {
-                id: GROUP_CONVERSATIONS.to_string(),
-                name: "conversations（對話紀錄）".to_string(),
-                icon: "💬".to_string(),
-                color: settings
-                    .find_group(GROUP_CONVERSATIONS)
-                    .map(|g| g.color)
-                    .unwrap_or_else(|| "#0891b2".to_string()),
-                order: 1,
-            },
-            FolderGroup {
-                id: GROUP_BRAIN.to_string(),
-                name: "brain（產出文件）".to_string(),
-                icon: "🧠".to_string(),
-                color: settings
-                    .find_group(GROUP_BRAIN)
-                    .map(|g| g.color)
-                    .unwrap_or_else(|| "#7c3aed".to_string()),
-                order: 2,
-            },
-        ];
-
-        let mut conversations = Vec::new();
+        let mut groups = Vec::new();
+        let conversations = Vec::new();
         let mut specs = Vec::new();
         let mut zdoc_groups = Vec::new();
         let mut seen_physical = Vec::<PathBuf>::new();
 
-        let agy_home =
-            settings.resolve_antigravity_home(self.fallback_antigravity_home.as_deref());
-
-        // 1. conversations（對話紀錄）與 2. brain（產出文件）
-        if let Some(ref home) = agy_home {
-            let brain_dir = home.join("brain");
-            let conv_pb_dir = home.join("conversations");
-
-            if settings.show_antigravity_conversations {
-                conversations = collect_conversation_entries(&brain_dir, &conv_pb_dir);
-            }
-
-            if settings.show_antigravity_brain && brain_dir.is_dir() {
-                let mut candidates: Vec<(SystemTime, String, PathBuf)> = Vec::new();
-                if let Ok(entries) = fs::read_dir(&brain_dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if !path.is_dir() {
-                            continue;
-                        }
-                        let conv_id = entry.file_name().to_string_lossy().to_string();
-                        if conv_id.starts_with('.') {
-                            continue;
-                        }
-                        // 列出 brain/ 底下全部非隱藏資料夾（不因空資料夾或上限而隱藏）
-                        let mtime = latest_artifact_mtime(&path, true)
-                            .or_else(|| fs::metadata(&path).ok().and_then(|m| m.modified().ok()))
-                            .unwrap_or(SystemTime::UNIX_EPOCH);
-                        candidates.push((mtime, conv_id, path));
-                    }
-                }
-
-                candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-
-                let brain_color = groups[1].color.clone();
-                let mut used_ids: HashMap<String, usize> = HashMap::new();
-                for (_mtime, conv_id, path) in candidates {
-                    let base_short = short_conversation_id(&conv_id);
-                    let count = used_ids.entry(base_short.clone()).or_insert(0);
-                    *count += 1;
-                    let short_id = if *count == 1 {
-                        base_short
-                    } else {
-                        format!("{base_short}-{}", *count)
-                    };
-                    let vpath = format!("brain/{short_id}");
-
-                    // brain 直接顯示實體資料夾名稱（UUID），不再重複顯示 conversations 的提問標題
-                    specs.push(RootSpec {
-                        id: vpath.clone(),
-                        name: conv_id,
-                        virtual_path: vpath,
-                        physical_dir: path,
-                        source: "antigravity".to_string(),
-                        direct_files_only: false,
-                        is_antigravity_brain: true,
-                        deletable: true,
-                        group_id: GROUP_BRAIN.to_string(),
-                        group_name: "brain（產出文件）".to_string(),
-                        group_color: brain_color.clone(),
-                        group_icon: "🧠".to_string(),
-                    });
-                }
-            }
-        }
-
-        // 3. zdoc/* 類群（每個第一層子資料夾成為獨立類群 zdoc/<名稱>）
+        // 1. zdoc/* 類群（與 Google Drive `nina-sui/zdoc/` 同步對應）
         let zdoc_root =
             settings.resolve_zdoc_root(&self.repo_root, self.fallback_antigravity_home.as_deref());
         if zdoc_root.is_dir() {
@@ -1682,17 +1603,49 @@ impl StaticStore {
                 seen_physical.push(canon);
             }
             let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
+            let mut has_direct_files = false;
             if let Ok(entries) = fs::read_dir(&zdoc_root) {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || !path.is_dir() {
+                    if name.starts_with('.') {
                         continue;
                     }
-                    subdirs.push((name, path));
+                    if path.is_dir() {
+                        subdirs.push((name, path));
+                    } else if path.is_file() {
+                        has_direct_files = true;
+                    }
                 }
             }
             subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+            if has_direct_files {
+                let gid = "zdoc".to_string();
+                let color = "#2563eb".to_string();
+                zdoc_groups.push(gid.clone());
+                groups.push(FolderGroup {
+                    id: gid.clone(),
+                    name: "zdoc".to_string(),
+                    icon: "📚".to_string(),
+                    color: color.clone(),
+                    order: 9,
+                });
+                specs.push(RootSpec {
+                    id: gid.clone(),
+                    name: "zdoc".to_string(),
+                    virtual_path: gid.clone(),
+                    physical_dir: zdoc_root.clone(),
+                    source: "zdoc".to_string(),
+                    direct_files_only: true,
+                    is_antigravity_brain: false,
+                    deletable: false,
+                    group_id: gid.clone(),
+                    group_name: "zdoc".to_string(),
+                    group_color: color,
+                    group_icon: "📚".to_string(),
+                });
+            }
 
             for (idx, (dir_name, dir_path)) in subdirs.into_iter().enumerate() {
                 if let Ok(canon) = dir_path.canonicalize() {
@@ -1726,6 +1679,57 @@ impl StaticStore {
                     group_icon: "📚".to_string(),
                 });
             }
+        }
+
+        // 2. wiki-doc（統一於 `<repo_root>/nina-sui-data/wiki-doc/`，並相容舊 `.nina-sui/wiki/`）
+        let unified_wiki = crate::settings::unified_wiki_dir(&self.repo_root);
+        let legacy_wiki = self.repo_root.join(".nina-sui").join("wiki");
+        let has_wiki_content = |dir: &Path| -> bool {
+            dir.is_dir()
+                && fs::read_dir(dir)
+                    .ok()
+                    .map(|it| {
+                        it.flatten().any(|e| {
+                            let name = e.file_name().to_string_lossy().to_string();
+                            !name.starts_with('.') && name != "manifest.json"
+                        })
+                    })
+                    .unwrap_or(false)
+        };
+        let wiki_root = if has_wiki_content(&unified_wiki) {
+            Some(unified_wiki)
+        } else if has_wiki_content(&legacy_wiki) {
+            Some(legacy_wiki)
+        } else {
+            None
+        };
+        if let Some(wiki_root) = wiki_root {
+            if let Ok(canon) = wiki_root.canonicalize() {
+                seen_physical.push(canon);
+            }
+            let gid = "wiki-doc".to_string();
+            let color = "#0f766e".to_string();
+            groups.push(FolderGroup {
+                id: gid.clone(),
+                name: "wiki-doc（Google Drive 同步知識庫）".to_string(),
+                icon: "🌐".to_string(),
+                color: color.clone(),
+                order: 50,
+            });
+            specs.push(RootSpec {
+                id: gid.clone(),
+                name: "wiki-doc".to_string(),
+                virtual_path: gid.clone(),
+                physical_dir: wiki_root,
+                source: "wiki-doc".to_string(),
+                direct_files_only: false,
+                is_antigravity_brain: false,
+                deletable: false,
+                group_id: gid.clone(),
+                group_name: "wiki-doc".to_string(),
+                group_color: color,
+                group_icon: "🌐".to_string(),
+            });
         }
 
         // 4. 額外自訂靜態資料夾（若使用者於設定手動加入其他路徑）
@@ -1932,6 +1936,7 @@ struct ConversationEntry {
     pb_path: Option<PathBuf>,
 }
 
+#[allow(dead_code)]
 fn collect_conversation_entries(brain_dir: &Path, conv_pb_dir: &Path) -> Vec<ConversationEntry> {
     let mut by_id: HashMap<String, (SystemTime, Option<PathBuf>, Option<PathBuf>)> = HashMap::new();
 
@@ -2065,6 +2070,7 @@ fn collect_conversation_entries(brain_dir: &Path, conv_pb_dir: &Path) -> Vec<Con
     out
 }
 
+#[allow(dead_code)]
 struct QuickTranscriptMeta {
     title: String,
     summary: String,
@@ -2073,6 +2079,7 @@ struct QuickTranscriptMeta {
     word_count: usize,
 }
 
+#[allow(dead_code)]
 fn summarize_transcript_quick(raw: &str, short_id: &str) -> QuickTranscriptMeta {
     let mut title = format!("Antigravity 對話 ({short_id})");
     let mut found_title = false;
@@ -2349,6 +2356,7 @@ fn count_visible_files(dir: &Path, is_brain: bool) -> usize {
     count
 }
 
+#[allow(dead_code)]
 fn latest_artifact_mtime(dir: &Path, is_brain: bool) -> Option<SystemTime> {
     let mut latest: Option<SystemTime> = None;
     if let Ok(entries) = fs::read_dir(dir) {

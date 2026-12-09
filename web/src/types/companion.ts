@@ -161,6 +161,7 @@ export interface StaticTreeResponse {
   totalFiles: number;
   antigravityHome: string | null;
   zdocRoot: string;
+  unifiedDataRoot?: string;
   antigravityConnected: boolean;
   remoteSources?: RemoteSourcePublic[];
 }
@@ -626,9 +627,56 @@ export interface PikminMonthlyBoostItem {
   imageUrl?: string | null;
 }
 
+export interface PikminMonthlyCalendarEntry {
+  monthNum: number;
+  monthLabel: string;
+  theme: string;
+  decors: string[];
+  note?: string;
+}
+
+export interface PikminCaveRuleItem {
+  badge: string;
+  title: string;
+  bullets: string[];
+}
+
+export interface PikminCavePlayItem {
+  step: string;
+  title: string;
+  summary: string;
+  bullets: string[];
+}
+
+export interface PikminCaveGuideData {
+  versionNote?: string;
+  rules: PikminCaveRuleItem[];
+  bestPlays: PikminCavePlayItem[];
+}
+
+export interface PikminNonEventMushroom {
+  category: 'elemental' | 'normal' | string;
+  name: string;
+  restriction: string;
+  restrictionTone: 'strict' | 'flex' | string;
+  colorBonus?: string;
+  drops: string;
+  specialNectar: string;
+}
+
+export interface PikminCustomSection {
+  id: string;
+  tab: 'monthly' | 'caves' | 'ranking' | 'planting' | 'hearts' | 'ratio' | string;
+  badge?: string;
+  title: string;
+  summary?: string;
+  items: string[];
+}
+
 export interface PikminHubData {
   schemaVersion?: number;
   month: string;
+  gameVersion?: string;
   updatedAt: string;
   sourceNote: string;
   flowerOfMonth: PikminFlowerInfo;
@@ -636,7 +684,39 @@ export interface PikminHubData {
   eventMushrooms: PikminMushroomInfo[];
   decorLayers: PikminDecorLayer[];
   monthlyBoostPikmin?: PikminMonthlyBoostItem[];
+  monthlyCalendarBoosts?: PikminMonthlyCalendarEntry[];
+  caveGuide?: PikminCaveGuideData | null;
+  nonEventMushrooms?: PikminNonEventMushroom[];
+  plantingTips?: string[];
+  heartGuideTips?: string[];
+  rosterSummaryNote?: string;
+  customSections?: PikminCustomSection[];
   antigravityRefreshPrompt: string;
+}
+
+export interface PikminImplementationPlan {
+  title: string;
+  summary: string;
+  targetTabs: string[];
+  changesSummary: string[];
+  patch: Record<string, unknown>;
+}
+
+export interface PikminGeminiDiscussResponse {
+  mode: 'antigravity_agy' | 'gemini_api' | 'guided_local' | string;
+  model: string;
+  reply: string;
+  phase: 'discuss' | 'plan_ready' | string;
+  plan?: PikminImplementationPlan | null;
+  conversationId?: string | null;
+  warning: string | null;
+}
+
+export interface ExecutePikminPlanResponse {
+  ok: boolean;
+  message: string;
+  updatedTabs: string[];
+  data: PikminHubData;
 }
 
 /* Corporate Self-Hosted Jira Integration Types */
@@ -1268,12 +1348,109 @@ export interface GitLabDashboardSummary {
   groups: GitLabGroupSummary[];
 }
 
+/* Standalone Native Google OAuth 2.0 & Built-in Official Scopes */
+export interface GoogleScopeDescriptor {
+  uri: string;
+  label: string;
+  feature: 'auth' | 'drive' | 'calendar' | 'slides' | string;
+  description: string;
+  required: boolean;
+  requested: boolean;
+  granted: boolean;
+}
+
+export interface GoogleCapabilities {
+  drive: boolean;
+  calendar: boolean;
+  slides: boolean;
+  gemini: boolean;
+}
+
+export interface GoogleAuthStatusPublic {
+  signedIn: boolean;
+  configured: boolean;
+  configuredByEnv?: boolean;
+  clientId: string;
+  hasClientSecret: boolean;
+  maskedClientSecret: string | null;
+  projectId?: string | null;
+  redirectUri: string;
+  email: string | null;
+  name: string | null;
+  picture: string | null;
+  requestedScopes: string[];
+  grantedScopes: string[];
+  scopeCatalog: GoogleScopeDescriptor[];
+  capabilities: GoogleCapabilities;
+  updatedAt: string | null;
+}
+
+export interface GoogleDriveSyncProgress {
+  running: boolean;
+  operation: 'sync' | 'restore' | 'pull_inbox' | 'idle' | string;
+  percent: number;
+  stage: string;
+  currentItem: string;
+  completedCount: number;
+  totalCount: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  elapsedSecs: number;
+  message: string | null;
+  error: string | null;
+}
+
+/* Extensible Unified Wiki-Doc Hub (GitLab Provider + Future Jira Provider) */
+export interface GitLabWikiSelectedProject {
+  id: number;
+  name: string;
+  pathWithNamespace: string;
+  description: string;
+  defaultBranch: string;
+  webUrl: string;
+}
+
+export interface GitLabWikiProjectDocSummary {
+  id: number;
+  name: string;
+  pathWithNamespace: string;
+  slug: string;
+  fileRelPath: string;
+  techStack: string[];
+  openMrCount: number;
+  updatedAt: string;
+}
+
+export interface WikiBuildProgress {
+  domain: string;
+  running: boolean;
+  percent: number;
+  stage: string;
+  currentItem: string;
+  completedCount: number;
+  totalCount: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  elapsedSecs: number;
+  message: string | null;
+  error: string | null;
+}
+
+export interface GitLabWikiStatusResponse {
+  selectedProjects: GitLabWikiSelectedProject[];
+  generatedDocs: GitLabWikiProjectDocSummary[];
+  lastUpdatedAt: string | null;
+  indexMarkdown: string;
+  progress: WikiBuildProgress;
+}
+
 /* Dynamic Sandbox Custom Tabs ("＋" Gemini Builder) */
 export interface CustomTabManifest {
   id: string;
   title: string;
   icon: string;
   description: string;
+  backupToGdrive?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1294,6 +1471,7 @@ export interface CustomTabPlan {
   features: string[];
   apiEndpoints: string[];
   previewHtml: string;
+  backupToGdrive?: boolean;
 }
 
 export interface CustomTabGeminiDiscussResponse {
@@ -1347,4 +1525,33 @@ export interface RemoteAgentScriptResponse {
   hubUrl: string;
   installCommand: string;
   agentScript: string;
+}
+
+export interface VaultCustomSecret {
+  id: string;
+  label: string;
+  username: string;
+  secret: string;
+  url: string;
+  note: string;
+  updatedAt: string;
+}
+
+export interface VaultServiceSummary {
+  hasGoogleOauth: boolean;
+  hasJira: boolean;
+  hasGitlab: boolean;
+  hasGeminiKey: boolean;
+  remoteHostCount: number;
+  hasLiveToken: boolean;
+}
+
+export interface VaultStatusPublic {
+  initialized: boolean;
+  unlocked: boolean;
+  vaultFilePath: string;
+  updatedAt: string | null;
+  serviceSummary: VaultServiceSummary | null;
+  customSecretsCount: number;
+  customSecrets: VaultCustomSecret[];
 }

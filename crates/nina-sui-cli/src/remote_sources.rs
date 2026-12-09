@@ -115,6 +115,50 @@ pub struct RemoteConnectionTestResult {
     pub latency_ms: u64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBrowseRequest {
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub identity_file: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub show_hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBrowseBreadcrumb {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBrowseEntry {
+    pub name: String,
+    pub path: String,
+    pub is_hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBrowseResponse {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub home_path: Option<String>,
+    pub breadcrumbs: Vec<RemoteBrowseBreadcrumb>,
+    pub entries: Vec<RemoteBrowseEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RemoteSourcesFile {
@@ -457,134 +501,36 @@ impl RemoteSourceManager {
                 .clone()
                 .unwrap_or_else(|| format!("remote/{}", root.id));
 
-            let r_zdoc = root
+            let r_folders: Vec<&StaticTreeNode> = root
                 .children
                 .iter()
-                .find(|c| c.source == "remote-zdoc-root");
-            let r_conv = root
-                .children
-                .iter()
-                .find(|c| c.source == "remote-conversations-root");
-            let r_brain = root
-                .children
-                .iter()
-                .find(|c| c.source == "remote-brain-root");
+                .filter(|c| c.kind == "folder")
+                .collect();
             let r_others: Vec<StaticTreeNode> = root
                 .children
                 .iter()
-                .filter(|c| {
-                    c.source != "remote-zdoc-root"
-                        && c.source != "remote-conversations-root"
-                        && c.source != "remote-brain-root"
-                })
+                .filter(|c| c.kind != "folder")
                 .cloned()
                 .collect();
 
             let mut pushed_any = false;
 
-            // 1. 比照 Local zdoc：將遠端 zdoc/<類群> 各自展開為獨立章節
-            if let Some(zdoc_root) = r_zdoc {
-                let zdoc_groups: Vec<&StaticTreeNode> = zdoc_root
-                    .children
-                    .iter()
-                    .filter(|c| c.kind == "folder")
-                    .collect();
-                let zdoc_loose: Vec<StaticTreeNode> = zdoc_root
-                    .children
-                    .iter()
-                    .filter(|c| c.kind != "folder")
-                    .cloned()
-                    .collect();
-
-                for grp in zdoc_groups {
-                    let sub_chapters = make_sub_chapters(chapter_num, &grp.children, endpoint);
-                    let item_count = sub_chapters.len();
-                    chapters.push(OutlineChapter {
-                        chapter_number: chapter_num,
-                        id: grp.id.clone(),
-                        title: grp.name.clone(),
-                        folder_path: grp.path.clone(),
-                        source: "remote-zdoc".to_string(),
-                        group_id: group_id.clone(),
-                        group_name: format!("{} · zdoc/{}", root.name, grp.name),
-                        group_color: "#0f766e".to_string(),
-                        group_icon: "SSH".to_string(),
-                        overview: format!(
-                            "透過 SSH 掛載的遠端 zdoc 類群（{endpoint} · zdoc/{}），共 {} 個檔案。",
-                            grp.name, grp.file_count
-                        ),
-                        item_count,
-                        sub_chapters,
-                    });
-                    chapter_num += 1;
-                    pushed_any = true;
-                }
-
-                if !zdoc_loose.is_empty() {
-                    let sub_chapters = make_sub_chapters(chapter_num, &zdoc_loose, endpoint);
-                    let item_count = sub_chapters.len();
-                    chapters.push(OutlineChapter {
-                        chapter_number: chapter_num,
-                        id: zdoc_root.id.clone(),
-                        title: format!("{} · zdoc 根目錄檔案", root.name),
-                        folder_path: zdoc_root.path.clone(),
-                        source: "remote-zdoc".to_string(),
-                        group_id: group_id.clone(),
-                        group_name: format!("{} · zdoc", root.name),
-                        group_color: "#0f766e".to_string(),
-                        group_icon: "SSH".to_string(),
-                        overview: format!(
-                            "遠端 zdoc 根目錄直屬檔案（{endpoint}），建議移入 zdoc/<類群> 以對齊本機結構。"
-                        ),
-                        item_count,
-                        sub_chapters,
-                    });
-                    chapter_num += 1;
-                    pushed_any = true;
-                }
-            }
-
-            // 2. 遠端 conversations（若有紀錄）
-            if let Some(conv_root) = r_conv.filter(|c| !c.children.is_empty()) {
-                let sub_chapters = make_sub_chapters(chapter_num, &conv_root.children, endpoint);
+            for grp in r_folders {
+                let sub_chapters = make_sub_chapters(chapter_num, &grp.children, endpoint);
                 let item_count = sub_chapters.len();
                 chapters.push(OutlineChapter {
                     chapter_number: chapter_num,
-                    id: conv_root.id.clone(),
-                    title: format!("{} · conversations（對話紀錄）", root.name),
-                    folder_path: conv_root.path.clone(),
-                    source: "remote-conversation".to_string(),
+                    id: grp.id.clone(),
+                    title: grp.name.clone(),
+                    folder_path: grp.path.clone(),
+                    source: "remote".to_string(),
                     group_id: group_id.clone(),
-                    group_name: format!("{} · conversations", root.name),
-                    group_color: "#0891b2".to_string(),
+                    group_name: format!("{} · {}", root.name, grp.name),
+                    group_color: "#0f766e".to_string(),
                     group_icon: "SSH".to_string(),
                     overview: format!(
-                        "透過 SSH 讀取遠端主機（{endpoint}）的對話紀錄，共 {item_count} 筆。"
-                    ),
-                    item_count,
-                    sub_chapters,
-                });
-                chapter_num += 1;
-                pushed_any = true;
-            }
-
-            // 3. 遠端 brain（若有產出）
-            if let Some(brain_root) = r_brain.filter(|c| !c.children.is_empty()) {
-                let sub_chapters = make_sub_chapters(chapter_num, &brain_root.children, endpoint);
-                let item_count = sub_chapters.len();
-                chapters.push(OutlineChapter {
-                    chapter_number: chapter_num,
-                    id: brain_root.id.clone(),
-                    title: format!("{} · brain（產出文件）", root.name),
-                    folder_path: brain_root.path.clone(),
-                    source: "remote-brain".to_string(),
-                    group_id: group_id.clone(),
-                    group_name: format!("{} · brain", root.name),
-                    group_color: "#7c3aed".to_string(),
-                    group_icon: "SSH".to_string(),
-                    overview: format!(
-                        "透過 SSH 讀取遠端主機（{endpoint}）的 Brain 產出，共 {} 個檔案。",
-                        brain_root.file_count
+                        "remote 目錄（{endpoint} · {}），共 {} 個檔案。",
+                        grp.name, grp.file_count
                     ),
                     item_count,
                     sub_chapters,
@@ -1040,6 +986,83 @@ impl RemoteSourceManager {
             deleted_count,
             failed_count,
         }
+    }
+
+    /// 視窗化瀏覽遠端 SSH 主機上的目錄層級，讓使用者自由選擇要掛載顯示哪一層資料夾
+    pub async fn browse_remote_dir(
+        &self,
+        req: RemoteBrowseRequest,
+    ) -> Result<RemoteBrowseResponse, String> {
+        let cfg = if let Some(ref sid) = req.source_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let existing = self
+                .load_configs()
+                .into_iter()
+                .find(|s| s.id == *sid)
+                .ok_or_else(|| format!("找不到遠端來源：{sid}"))?;
+            let target_path = req
+                .path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| existing.remote_path.clone());
+            RemoteSourceConfig {
+                remote_path: target_path,
+                ..existing
+            }
+        } else {
+            let host = validate_ssh_token(req.host.as_deref().unwrap_or(""), "遠端主機（Host / IP）")?;
+            let port = if req.port == 0 { 22 } else { req.port };
+            let username = match req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(u) => Some(validate_ssh_token(u, "SSH 登入帳號")?),
+                None => None,
+            };
+            let target_path = req
+                .path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("~")
+                .to_string();
+            RemoteSourceConfig {
+                id: "__browse__".to_string(),
+                name: host.clone(),
+                host,
+                port,
+                username,
+                remote_path: target_path,
+                identity_file: req
+                    .identity_file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+                enabled: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }
+        };
+
+        let dir_expr = remote_dir_shell_expr(&cfg.remote_path);
+        let remote_cmd = format!(
+            "TARGET={dir_expr}; \
+             if [ ! -d \"$TARGET\" ]; then echo '__NINA_ERR_NOT_FOUND__' >&2; exit 2; fi; \
+             cd \"$TARGET\" || exit 2; \
+             ABS=$(pwd -P); \
+             printf 'HOME\t%s\n' \"$HOME\"; \
+             printf 'PWD\t%s\n' \"$ABS\"; \
+             for entry in .* *; do \
+               [ \"$entry\" = '.' ] && continue; \
+               [ \"$entry\" = '..' ] && continue; \
+               [ \"$entry\" = '.*' ] && continue; \
+               [ \"$entry\" = '*' ] && continue; \
+               [ -d \"$entry\" ] && printf 'D\t%s\n' \"$entry\"; \
+             done"
+        );
+
+        let stdout = run_ssh_output(&self.ssh_binary, &self.repo_root, &cfg, &remote_cmd).await?;
+        let text = String::from_utf8_lossy(&stdout);
+        Ok(parse_remote_browse_output(&text, req.show_hidden))
     }
 
     fn invalidate_cache(&self, source_id: &str) {
@@ -1591,53 +1614,25 @@ async fn run_ssh_with_stdin(
     Ok(output.stdout)
 }
 
-/// 透過 SSH 分區掃描遠端目錄：
-/// - 優先獨立掃描 `zdoc/`（含 symlink `-L`、獨立 2000 檔配額，不被 `brain/` 截斷）
-/// - 分別掃描 `conversations/`（300 檔）與 `brain/`（600 檔）
-/// - 若目標為 Antigravity 主目錄，自動忽略其他雜項系統目錄（對齊 Local）
-/// - 若目標為一般自訂文件目錄（無 `brain`/`conversations`），保留掃描其餘子目錄
+/// 透過 SSH 純粹掃描使用者選定的遠端目錄層級（排除 conversations / brain 與雜訊目錄）
 async fn fetch_ssh_tree(
     ssh_bin: &Path,
     repo_root: &Path,
     cfg: &RemoteSourceConfig,
 ) -> Result<(StaticTreeNode, usize), String> {
     let dir_expr = remote_dir_shell_expr(&cfg.remote_path);
-    let is_antigravity_path = cfg.remote_path.to_lowercase().contains("antigravity");
-    let other_scan_block = if is_antigravity_path {
-        String::new()
-    } else {
-        format!(
-            "if [ -z \"$(ls -A brain 2>/dev/null)\" ] && [ -z \"$(ls -A conversations 2>/dev/null)\" ]; then \
-               find . -maxdepth 5 \\( \\( -name '.*' ! -name '.' \\) -o -name 'zdoc' -o -name 'brain' -o -name 'conversations' -o -name 'code_tracker' -o -name 'implicit' -o -name 'knowledge' -o -name 'annotations' -o -name 'browser_recordings' -o -name 'mcp' -o -name 'playground' -o -name 'builtin' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type d ! -name '.' -print 2>/dev/null | sed 's|^|D\t|'; \
-               if [ \"$HAS_PRINTF\" = \"1\" ]; then \
-                 find . -maxdepth 6 \\( \\( -name '.*' ! -name '.' \\) -o -name 'zdoc' -o -name 'brain' -o -name 'conversations' -o -name 'code_tracker' -o -name 'implicit' -o -name 'knowledge' -o -name 'annotations' -o -name 'browser_recordings' -o -name 'mcp' -o -name 'playground' -o -name 'builtin' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type f -printf 'F\t%p\t%s\t%T@\\n' 2>/dev/null | head -n {MAX_REMOTE_OTHER_ENTRIES}; \
-               else \
-                 find . -maxdepth 6 \\( \\( -name '.*' ! -name '.' \\) -o -name 'zdoc' -o -name 'brain' -o -name 'conversations' -o -name 'code_tracker' -o -name 'implicit' -o -name 'knowledge' -o -name 'annotations' -o -name 'browser_recordings' -o -name 'mcp' -o -name 'playground' -o -name 'builtin' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type f -print 2>/dev/null | head -n {MAX_REMOTE_OTHER_ENTRIES} | sed 's|^|F\t|'; \
-               fi; \
-             fi"
-        )
-    };
     let remote_cmd = format!(
         "ROOT={dir_expr}; \
          if [ ! -d \"$ROOT\" ]; then echo '__NINA_ERR_NOT_FOUND__' >&2; exit 2; fi; \
-         mkdir -p \"$ROOT/zdoc\" 2>/dev/null || true; \
          cd \"$ROOT\" || exit 2; \
          HAS_PRINTF=0; \
          if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then HAS_PRINTF=1; fi; \
-         scan_zone() {{ \
-           Z=\"$1\"; LIM=\"$2\"; \
-           [ -d \"$Z\" ] || return 0; \
-           find -L \"$Z\" -maxdepth 6 \\( -name '.*' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type d -print 2>/dev/null | sed 's|^|D\t|'; \
-           if [ \"$HAS_PRINTF\" = \"1\" ]; then \
-             find -L \"$Z\" -maxdepth 6 \\( -name '.*' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type f -printf 'F\t%p\t%s\t%T@\\n' 2>/dev/null | head -n \"$LIM\"; \
-           else \
-             find -L \"$Z\" -maxdepth 6 \\( -name '.*' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' \\) -prune -o -type f -print 2>/dev/null | head -n \"$LIM\" | sed 's|^|F\t|'; \
-           fi; \
-         }}; \
-         scan_zone zdoc {MAX_REMOTE_ZDOC_ENTRIES}; \
-         scan_zone conversations {MAX_REMOTE_CONV_ENTRIES}; \
-         scan_zone brain {MAX_REMOTE_BRAIN_ENTRIES}; \
-         {other_scan_block}"
+         find -L . -maxdepth 6 \\( \\( -name '.*' ! -name '.' \\) -o -name 'conversations' -o -name 'brain' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' -o -name '__pycache__' -o -name 'code_tracker' -o -name 'implicit' -o -name 'browser_recordings' \\) -prune -o -type d ! -name '.' -print 2>/dev/null | sed 's|^|D\t|'; \
+         if [ \"$HAS_PRINTF\" = \"1\" ]; then \
+           find -L . -maxdepth 6 \\( \\( -name '.*' ! -name '.' \\) -o -name 'conversations' -o -name 'brain' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' -o -name '__pycache__' -o -name 'code_tracker' -o -name 'implicit' -o -name 'browser_recordings' \\) -prune -o -type f -printf 'F\t%p\t%s\t%T@\\n' 2>/dev/null | head -n {MAX_REMOTE_ENTRIES}; \
+         else \
+           find -L . -maxdepth 6 \\( \\( -name '.*' ! -name '.' \\) -o -name 'conversations' -o -name 'brain' -o -name 'node_modules' -o -name 'target' -o -name 'browser_sandbox' -o -name '__pycache__' -o -name 'code_tracker' -o -name 'implicit' -o -name 'browser_recordings' \\) -prune -o -type f -print 2>/dev/null | head -n {MAX_REMOTE_ENTRIES} | sed 's|^|F\t|'; \
+         fi"
     );
 
     let stdout = run_ssh_output(ssh_bin, repo_root, cfg, &remote_cmd).await?;
@@ -1646,6 +1641,90 @@ async fn fetch_ssh_tree(
     let count = flat_files.len();
     let children = build_structured_remote_tree(&cfg.id, &dirs, &flat_files);
     Ok((make_remote_root_node(cfg, children, count), count))
+}
+
+pub fn parse_remote_browse_output(listing: &str, show_hidden: bool) -> RemoteBrowseResponse {
+    let mut current_path = "/".to_string();
+    let mut home_path: Option<String> = None;
+    let mut raw_dirs: Vec<String> = Vec::new();
+
+    for line in listing.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if let Some(p) = trimmed.strip_prefix("PWD\t") {
+            if !p.trim().is_empty() {
+                current_path = p.trim().to_string();
+            }
+        } else if let Some(h) = trimmed.strip_prefix("HOME\t") {
+            if !h.trim().is_empty() {
+                home_path = Some(h.trim().to_string());
+            }
+        } else if let Some(d) = trimmed.strip_prefix("D\t") {
+            let name = d.trim();
+            if name.is_empty() || name == "." || name == ".." {
+                continue;
+            }
+            if matches!(name, "conversations" | "brain") {
+                continue;
+            }
+            raw_dirs.push(name.to_string());
+        }
+    }
+
+    raw_dirs.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    raw_dirs.dedup();
+
+    let entries: Vec<RemoteBrowseEntry> = raw_dirs
+        .into_iter()
+        .filter_map(|name| {
+            let is_hidden = name.starts_with('.');
+            if is_hidden && !show_hidden {
+                return None;
+            }
+            let full = if current_path == "/" {
+                format!("/{name}")
+            } else {
+                format!("{}/{name}", current_path.trim_end_matches('/'))
+            };
+            Some(RemoteBrowseEntry {
+                name,
+                path: full,
+                is_hidden,
+            })
+        })
+        .collect();
+
+    let parent_path = if current_path == "/" {
+        None
+    } else {
+        let trimmed = current_path.trim_end_matches('/');
+        match trimmed.rsplit_once('/') {
+            Some(("", _)) => Some("/".to_string()),
+            Some((parent, _)) => Some(parent.to_string()),
+            None => None,
+        }
+    };
+
+    let mut breadcrumbs = vec![RemoteBrowseBreadcrumb {
+        name: "/".to_string(),
+        path: "/".to_string(),
+    }];
+    let mut acc = String::new();
+    for seg in current_path.split('/').filter(|s| !s.is_empty()) {
+        acc.push('/');
+        acc.push_str(seg);
+        breadcrumbs.push(RemoteBrowseBreadcrumb {
+            name: seg.to_string(),
+            path: acc.clone(),
+        });
+    }
+
+    RemoteBrowseResponse {
+        current_path,
+        parent_path,
+        home_path,
+        breadcrumbs,
+        entries,
+    }
 }
 
 async fn read_ssh_raw_bytes(
@@ -1759,13 +1838,12 @@ fn build_structured_remote_tree(
     }
 
     let mut root = DirBuilder::default();
-    // 確保遠端一律比照本機呈現 conversations、brain、zdoc 三大區
-    root.dirs.entry("conversations".to_string()).or_default();
-    root.dirs.entry("brain".to_string()).or_default();
-    root.dirs.entry("zdoc".to_string()).or_default();
 
     for dir_rel in dirs {
         let parts: Vec<&str> = dir_rel.split('/').filter(|s| !s.is_empty()).collect();
+        if matches!(parts.first().copied(), Some("conversations" | "brain")) {
+            continue;
+        }
         let mut curr = &mut root;
         for seg in parts {
             curr = curr.dirs.entry(seg.to_string()).or_default();
@@ -1774,7 +1852,7 @@ fn build_structured_remote_tree(
 
     for (full_rel, size, mtime_iso) in files {
         let parts: Vec<&str> = full_rel.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
+        if parts.is_empty() || matches!(parts.first().copied(), Some("conversations" | "brain")) {
             continue;
         }
         let mut curr = &mut root;
@@ -1793,30 +1871,12 @@ fn build_structured_remote_tree(
         builder: DirBuilder,
         source_id: &str,
         folder_vpath_prefix: &str,
-        section: &str,
         now_iso: &str,
     ) -> Vec<StaticTreeNode> {
         let mut nodes = Vec::new();
         for (dir_name, sub) in builder.dirs {
             let vpath = format!("{folder_vpath_prefix}/{dir_name}");
-            let child_section = if section.is_empty() {
-                dir_name.as_str()
-            } else {
-                section
-            };
-            let is_top_system_root = section.is_empty()
-                && matches!(dir_name.as_str(), "conversations" | "brain" | "zdoc");
-            let node_source = if is_top_system_root {
-                format!("remote-{dir_name}-root")
-            } else {
-                match child_section {
-                    "conversations" => "remote-conversation".to_string(),
-                    "brain" => "remote-brain".to_string(),
-                    "zdoc" => "remote-zdoc".to_string(),
-                    _ => "remote".to_string(),
-                }
-            };
-            let children = convert(sub, source_id, &vpath, child_section, now_iso);
+            let children = convert(sub, source_id, &vpath, now_iso);
             let count: usize = children.iter().map(count_node_files).sum();
             nodes.push(StaticTreeNode {
                 id: format!("remote-dir-{vpath}"),
@@ -1824,12 +1884,12 @@ fn build_structured_remote_tree(
                 path: vpath,
                 physical_path: None,
                 kind: "folder".to_string(),
-                source: node_source,
+                source: "remote".to_string(),
                 file_type: None,
                 size: 0,
                 modified_at: now_iso.to_string(),
                 file_count: count,
-                deletable: !is_top_system_root,
+                deletable: true,
                 group_id: Some(format!("remote/{source_id}")),
                 group_name: None,
                 children,
@@ -1841,19 +1901,13 @@ fn build_structured_remote_tree(
         for (file_name, full_rel, size, mtime_iso) in files {
             let info = detect_file_type(Path::new(&file_name));
             let vpath = format!("remote/{source_id}/{full_rel}");
-            let node_source = match section {
-                "conversations" => "remote-conversation".to_string(),
-                "brain" => "remote-brain".to_string(),
-                "zdoc" => "remote-zdoc".to_string(),
-                _ => "remote".to_string(),
-            };
             nodes.push(StaticTreeNode {
                 id: format!("remote-file-{vpath}"),
                 name: file_name,
                 path: vpath,
                 physical_path: None,
                 kind: "file".to_string(),
-                source: node_source,
+                source: "remote".to_string(),
                 file_type: Some(info.file_type.to_string()),
                 size,
                 modified_at: mtime_iso.unwrap_or_else(|| now_iso.to_string()),
@@ -1868,15 +1922,7 @@ fn build_structured_remote_tree(
     }
 
     let now_iso = Utc::now().to_rfc3339();
-    let mut nodes = convert(root, source_id, &format!("remote/{source_id}"), "", &now_iso);
-    // 排序固定：conversations -> brain -> zdoc -> 其他
-    nodes.sort_by_key(|n| match n.name.as_str() {
-        "conversations" if n.kind == "folder" => (0u8, String::new()),
-        "brain" if n.kind == "folder" => (1u8, String::new()),
-        "zdoc" if n.kind == "folder" => (2u8, String::new()),
-        _ => (3u8, n.name.to_lowercase()),
-    });
-    nodes
+    convert(root, source_id, &format!("remote/{source_id}"), &now_iso)
 }
 
 fn make_remote_root_node(

@@ -879,3 +879,765 @@
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+
+
+/* =========================================================
+   Simplified & Beautified GitLab Dashboard + Live Progress Bar + Google Auth Lockout
+   ========================================================= */
+.gl-clean-shell {
+  padding: 20px 24px 48px;
+  overflow-y: auto;
+  height: 100%;
+}
+
+.gl-clean-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 22px;
+  border-radius: 16px;
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 18px rgba(38, 33, 29, 0.04);
+  margin-bottom: 16px;
+}
+
+.gl-clean-brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  max-width: 720px;
+}
+
+.gl-clean-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(226, 67, 41, 0.1);
+  color: #e24329;
+  flex-shrink: 0;
+}
+
+.gl-clean-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gl-clean-title-row h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.gl-clean-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.gl-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+}
+
+.gl-clean-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gl-clean-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.gl-clean-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.gl-clean-tab:hover {
+  background: var(--bg-surface);
+  color: var(--ink-1);
+}
+
+.gl-clean-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--border);
+  color: var(--accent, #a04a2a);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.gl-tab-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(160, 74, 42, 0.1);
+  color: var(--accent, #a04a2a);
+}
+
+.gl-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.gl-kpi-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gl-kpi-label {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.gl-kpi-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.gl-kpi-val.sm {
+  font-size: 14px;
+  padding-top: 6px;
+}
+
+.gl-selected-panel {
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.gl-selected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.gl-selected-empty {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.gl-selected-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gl-selected-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(160, 74, 42, 0.08);
+  border: 1px solid rgba(160, 74, 42, 0.25);
+  font-size: 12px;
+}
+
+.gl-selected-chip-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.gl-chip-preview-btn,
+.gl-chip-remove-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--accent, #a04a2a);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+}
+
+.gl-search-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.gl-search-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.gl-search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 13px;
+}
+
+.gl-group-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gl-pill-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.gl-pill-btn.active {
+  background: var(--accent, #a04a2a);
+  color: #ffffff;
+  border-color: var(--accent, #a04a2a);
+}
+
+.gl-proj-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+}
+
+.gl-proj-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.gl-proj-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(38, 33, 29, 0.06);
+}
+
+.gl-proj-card.is-picked {
+  border-color: rgba(160, 74, 42, 0.45);
+  box-shadow: 0 0 0 1px rgba(160, 74, 42, 0.14);
+}
+
+.gl-proj-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gl-proj-card-titles h3 {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.gl-proj-ns {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+}
+
+.gl-wiki-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.gl-wiki-toggle.is-on {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.4);
+  color: #059669;
+}
+
+.gl-proj-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.gl-proj-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.gl-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+
+.gl-tag.is-tech {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.25);
+  color: #2563eb;
+}
+
+.gl-tag.is-wiki-ready {
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.3);
+  color: #059669;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gl-proj-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.gl-proj-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.gl-settings-card {
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.gl-settings-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.gl-settings-head span {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.gl-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.gl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gl-field label {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.gl-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.gl-settings-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.gl-test-msg.ok {
+  color: #059669;
+  font-size: 12px;
+}
+
+.gl-test-msg.err {
+  color: #dc2626;
+  font-size: 12px;
+}
+
+.gl-mr-toolbar,
+.gl-browse-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.gl-mr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gl-mr-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.gl-mr-card h4 {
+  margin: 6px 0;
+  font-size: 14px;
+}
+
+.gl-mr-card-top,
+.gl-mr-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.gl-files-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) 1fr;
+  gap: 14px;
+}
+
+.gl-tree-card,
+.gl-blob-card {
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.gl-tree-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-1);
+  text-align: left;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.gl-tree-row:hover {
+  background: var(--bg-canvas);
+}
+
+.gl-blob-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.gl-blob-pre {
+  margin: 0;
+  padding: 14px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.gl-empty-state {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--ink-3);
+  border-radius: 14px;
+  border: 1px dashed var(--border);
+  font-size: 13px;
+}
+
+.gl-error-banner {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: #b91c1c;
+  font-size: 12.5px;
+  margin-bottom: 14px;
+}
+
+/* Shared Live Progress Bar for 「立即更新Wiki」 and 「Drive」 */
+.nina-live-progress-card {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid rgba(160, 74, 42, 0.32);
+  box-shadow: 0 4px 14px rgba(160, 74, 42, 0.08);
+  margin-bottom: 14px;
+}
+
+.nina-live-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.nina-live-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.nina-live-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #a04a2a, #d97706);
+  transition: width 0.35s ease;
+}
+
+/* Standalone Google Auth Settings & Strict Lockout UI */
+.gauth-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.gauth-user-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gauth-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+
+.gauth-avatar-fallback {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(160, 74, 42, 0.12);
+  color: var(--accent, #a04a2a);
+  font-weight: 700;
+}
+
+.gauth-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.gauth-scope-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.gauth-scope-row.is-granted {
+  border-color: rgba(5, 150, 105, 0.35);
+  background: rgba(5, 150, 105, 0.05);
+}
+
+.gauth-scope-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.gauth-scope-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.gauth-scope-uri {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--ink-3);
+  margin: 2px 0;
+  word-break: break-all;
+}
+
+.gauth-scope-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.gauth-scope-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.gauth-scope-pill.is-ok {
+  background: rgba(5, 150, 105, 0.14);
+  color: #059669;
+}
+
+.gauth-scope-pill.is-req {
+  background: rgba(59, 130, 246, 0.12);
+  color: #2563eb;
+}
+
+.gauth-scope-pill.is-off {
+  background: var(--bg-surface);
+  color: var(--ink-3);
+  border: 1px solid var(--border);
+}
+
+.google-lock-box {
+  padding: 22px 20px;
+  border-radius: 14px;
+  border: 1px dashed rgba(217, 119, 6, 0.45);
+  background: rgba(254, 243, 199, 0.25);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.google-lock-box p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.is-google-locked {
+  opacity: 0.78;
+}
+
+.custom-tab-backup-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.custom-tab-backup-pill.is-cloud {
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.3);
+  color: #059669;
+}
+
+.custom-tab-backup-pill.is-local {
+  background: var(--bg-canvas);
+  color: var(--ink-3);
+}
+
+.tab-builder-backup-opt {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tab-builder-backup-hint {
+  font-size: 11.5px;
+  color: #b45309;
+  padding-left: 22px;
+}

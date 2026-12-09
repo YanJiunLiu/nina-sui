@@ -1,31 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import type {
-  GoogleAccountStatus,
+  GoogleAuthStatusPublic,
   HooksInstallStatus,
   RemoteAgentScriptResponse,
   SettingsResponse,
-  StaticDirConfig,
   StaticTreeNode,
+  VaultStatusPublic,
   WorkspaceSettings,
 } from '../types/companion';
 import { FolderPickerModal } from './FolderPickerModal';
 import { RemoteSourcesTab } from './RemoteSourcesTab';
 import {
   IconCheck,
+  IconCloud,
   IconCopy,
-  IconFolder,
   IconFolderOpen,
   IconGlobe,
   IconPlus,
-  IconRefresh,
   IconSave,
   IconSparkle,
-  IconTag,
   IconTrash,
   IconX,
 } from './Icons';
 
-export type SettingsTab = 'antigravity' | 'remote' | 'groups' | 'folders';
+export type SettingsTab = 'google' | 'antigravity' | 'remote';
 
 interface SettingsModalProps {
   open: boolean;
@@ -33,7 +31,9 @@ interface SettingsModalProps {
   roots: StaticTreeNode[];
   zdocGroups: string[];
   hooksStatus: HooksInstallStatus | null;
-  googleAccount: GoogleAccountStatus | null;
+  antigravityAvailable?: boolean;
+  googleAuth?: GoogleAuthStatusPublic | null;
+  onGoogleAuthChanged?: (status: GoogleAuthStatusPublic) => void;
   onHooksStatusChange: (status: HooksInstallStatus) => void;
   onRecheckGoogleAccount: () => void;
   onClose: () => void;
@@ -62,12 +62,11 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  initialTab = 'antigravity',
-  zdocGroups,
+  initialTab = 'google',
   hooksStatus,
-  googleAccount,
+  googleAuth,
+  onGoogleAuthChanged,
   onHooksStatusChange,
-  onRecheckGoogleAccount,
   onClose,
   onSaved,
   onRefreshTree,
@@ -76,28 +75,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
-  const [creatingZdoc, setCreatingZdoc] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
+  // Google OAuth 2.0 state
+  const [localGoogleAuth, setLocalGoogleAuth] = useState<GoogleAuthStatusPublic | null>(
+    googleAuth ?? null
+  );
+  const [googleClientId, setGoogleClientId] = useState(googleAuth?.clientId ?? '');
+  const [googleClientSecret, setGoogleClientSecret] = useState('');
+  const [googleProjectId, setGoogleProjectId] = useState(googleAuth?.projectId ?? '');
+  const [googleRedirectUri, setGoogleRedirectUri] = useState(
+    googleAuth?.redirectUri || `${window.location.origin}/api/google/oauth/callback`
+  );
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(
+    googleAuth?.requestedScopes ?? []
+  );
+  const [googleBusy, setGoogleBusy] = useState(false);
+
+  // Antigravity & remote agent state
   const [meta, setMeta] = useState<SettingsResponse | null>(null);
   const [draft, setDraft] = useState<WorkspaceSettings | null>(null);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
-
-  const [newDirLabel, setNewDirLabel] = useState('');
-  const [newDirPath, setNewDirPath] = useState('');
-  const [newZdocGroupName, setNewZdocGroupName] = useState('');
   const [remoteHubUrl, setRemoteHubUrl] = useState('http://127.0.0.1:4173');
   const [remoteScript, setRemoteScript] = useState<RemoteAgentScriptResponse | null>(null);
   const [copiedRemoteCmd, setCopiedRemoteCmd] = useState(false);
 
-  const loadRemoteScript = async (hubUrl: string) => {
+  // Unified Encrypted Privacy Vault state (integrated inside Google tab, keeping 3 tabs total)
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusPublic | null>(null);
+  const [vaultPassphrase, setVaultPassphrase] = useState('');
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [newSecLabel, setNewSecLabel] = useState('');
+  const [newSecUser, setNewSecUser] = useState('');
+  const [newSecVal, setNewSecVal] = useState('');
+  const [newSecNote, setNewSecNote] = useState('');
+
+  const loadVaultStatus = async () => {
     try {
-      const res = await fetch(`/api/live/remote-script?hubUrl=${encodeURIComponent(hubUrl)}`);
+      const res = await fetch('/api/vault/status');
       if (res.ok) {
-        setRemoteScript(await res.json());
+        setVaultStatus(await res.json());
       }
+    } catch {
+      // ignore
+    }
+  };
+
+  const loadGoogleAuth = async () => {
+    try {
+      const res = await fetch('/api/google/auth/status');
+      if (!res.ok) return;
+      const st: GoogleAuthStatusPublic = await res.json();
+      setLocalGoogleAuth(st);
+      setGoogleClientId(st.clientId || '');
+      setGoogleProjectId(st.projectId || '');
+      setGoogleRedirectUri(st.redirectUri || `${window.location.origin}/api/google/oauth/callback`);
+      setSelectedScopes(st.requestedScopes || []);
+      onGoogleAuthChanged?.(st);
     } catch {
       // ignore
     }
@@ -105,45 +141,280 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    void loadRemoteScript(remoteHubUrl);
-  }, [open, remoteHubUrl]);
-
-  useEffect(() => {
-    if (!open) return;
     setActiveTab(initialTab);
     setError(null);
     setNotice(null);
-    setPickerTarget(null);
     setLoading(true);
-
+    void loadGoogleAuth();
+    void loadVaultStatus();
     fetch('/api/settings')
-      .then(async (res) => {
-        if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
-        return res.json() as Promise<SettingsResponse>;
-      })
-      .then((data) => {
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((data: SettingsResponse) => {
         setMeta(data);
-        const cloned = structuredClone(data.settings);
-        cloned.staticDirs = cloned.staticDirs.map((d, idx) => ({
-          ...d,
-          path: data.resolvedStaticDirPaths[idx] || d.path,
-        }));
-        setDraft(cloned);
+        setDraft(structuredClone(data.settings));
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '載入設定失敗'))
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '無法載入設定');
+      })
       .finally(() => setLoading(false));
-  }, [open, initialTab]);
+  }, [open, initialTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !pickerTarget) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, pickerTarget, onClose]);
+    if (googleAuth) {
+      setLocalGoogleAuth(googleAuth);
+      setSelectedScopes(googleAuth.requestedScopes || []);
+    }
+  }, [googleAuth]);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'antigravity') return;
+    const qs = remoteHubUrl.trim() ? `?hubUrl=${encodeURIComponent(remoteHubUrl.trim())}` : '';
+    fetch(`/api/live/remote-agent-script${qs}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: RemoteAgentScriptResponse | null) => d && setRemoteScript(d))
+      .catch(() => {});
+  }, [open, activeTab, remoteHubUrl]);
 
   if (!open) return null;
+
+  const toggleScopeSelection = (uri: string, required: boolean) => {
+    if (required) return;
+    setSelectedScopes((prev) => {
+      const has = prev.includes(uri);
+      let next = has ? prev.filter((s) => s !== uri) : [...prev, uri];
+      if (!has && uri === 'https://www.googleapis.com/auth/drive') {
+        next = next.filter((s) => s !== 'https://www.googleapis.com/auth/drive.file');
+      } else if (!has && uri === 'https://www.googleapis.com/auth/drive.file') {
+        next = next.filter((s) => s !== 'https://www.googleapis.com/auth/drive');
+      }
+      return next;
+    });
+  };
+
+  const handleSaveGoogleConfig = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setGoogleBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/google/auth/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: googleClientId.trim(),
+          clientSecret: googleClientSecret.trim() || null,
+          clearClientSecret: false,
+          projectId: googleProjectId.trim() || null,
+          clearProjectId: !googleProjectId.trim(),
+          redirectUri:
+            googleRedirectUri.trim() || `${window.location.origin}/api/google/oauth/callback`,
+          requestedScopes: selectedScopes,
+        }),
+      });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      const updated: GoogleAuthStatusPublic = await res.json();
+      setLocalGoogleAuth(updated);
+      setGoogleClientSecret('');
+      onGoogleAuthChanged?.(updated);
+      setNotice('已儲存 Google 設定');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '儲存失敗');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleStartGoogleOAuth = async () => {
+    setGoogleBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (googleClientId.trim()) {
+        const cfgRes = await fetch('/api/google/auth/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientId: googleClientId.trim(),
+            clientSecret: googleClientSecret.trim() || null,
+            clearClientSecret: false,
+            projectId: googleProjectId.trim() || null,
+            clearProjectId: !googleProjectId.trim(),
+            redirectUri:
+              googleRedirectUri.trim() || `${window.location.origin}/api/google/oauth/callback`,
+            requestedScopes: selectedScopes,
+          }),
+        });
+        if (!cfgRes.ok) throw new Error(await readError(cfgRes, `HTTP ${cfgRes.status}`));
+        setGoogleClientSecret('');
+      }
+
+      const startRes = await fetch('/api/google/oauth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopes: selectedScopes,
+          redirectUri:
+            googleRedirectUri.trim() || `${window.location.origin}/api/google/oauth/callback`,
+        }),
+      });
+      if (!startRes.ok) throw new Error(await readError(startRes, `HTTP ${startRes.status}`));
+      const { authUrl } = (await startRes.json()) as { authUrl: string };
+      window.open(authUrl, 'nina_google_oauth', 'width=540,height=680');
+      setNotice('已開啟 Google 登入分頁');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '啟動 Google 登入失敗');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleLogoutGoogle = async () => {
+    setGoogleBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/google/auth/logout', { method: 'POST' });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      const updated: GoogleAuthStatusPublic = await res.json();
+      setLocalGoogleAuth(updated);
+      onGoogleAuthChanged?.(updated);
+      setNotice('已登出 Google 帳號');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '登出失敗');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleToggleHooks = async (install: boolean) => {
+    setHooksBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(install ? '/api/hooks/install' : '/api/hooks/uninstall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'user' }),
+      });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      const updated: HooksInstallStatus = await res.json();
+      onHooksStatusChange(updated);
+      setNotice(install ? '已啟用 Hooks' : '已移除 Hooks');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失敗');
+    } finally {
+      setHooksBusy(false);
+    }
+  };
+
+  const handleVaultInitOrUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pass = vaultPassphrase.trim();
+    if (pass.length < 4) {
+      setError('主密碼至少需 4 個字元');
+      return;
+    }
+    setVaultBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const isInit = !vaultStatus?.initialized;
+      const res = await fetch(isInit ? '/api/vault/init' : '/api/vault/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isInit ? { passphrase: pass, importExisting: true } : { passphrase: pass }),
+      });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      const updated: VaultStatusPublic = await res.json();
+      setVaultStatus(updated);
+      setVaultPassphrase('');
+      setNotice(
+        isInit
+          ? '已建立 AES-256-GCM 加密保險箱並匯入本機憑證（隨 Drive 同步上雲）'
+          : '已解鎖加密保險箱並套用本機服務憑證'
+      );
+      void loadGoogleAuth();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失敗');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleVaultLock = async () => {
+    setVaultBusy(true);
+    try {
+      const res = await fetch('/api/vault/lock', { method: 'POST' });
+      if (res.ok) {
+        setVaultStatus(await res.json());
+        setRevealedIds({});
+        setNotice('已上鎖加密保險箱');
+      }
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleVaultImportLocal = async () => {
+    setVaultBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/vault/import-local', { method: 'POST' });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      setVaultStatus(await res.json());
+      setNotice('已同步本機最新憑證至加密保險箱');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '匯入失敗');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleVaultAddSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSecLabel.trim()) return;
+    setVaultBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/vault/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: newSecLabel.trim(),
+          username: newSecUser.trim(),
+          secret: newSecVal,
+          note: newSecNote.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      setVaultStatus(await res.json());
+      setNewSecLabel('');
+      setNewSecUser('');
+      setNewSecVal('');
+      setNewSecNote('');
+      setNotice('已加密儲存自訂金鑰');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '儲存失敗');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleVaultDeleteSecret = async (id: string) => {
+    setVaultBusy(true);
+    try {
+      const res = await fetch(`/api/vault/secrets/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
+      setVaultStatus(await res.json());
+      setNotice('已刪除自訂金鑰');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刪除失敗');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!draft) return;
@@ -157,111 +428,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         body: JSON.stringify(draft),
       });
       if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
-      const saved: SettingsResponse = await res.json();
-      setMeta(saved);
-      const cloned = structuredClone(saved.settings);
-      cloned.staticDirs = cloned.staticDirs.map((d, idx) => ({
-        ...d,
-        path: saved.resolvedStaticDirPaths[idx] || d.path,
-      }));
-      setDraft(cloned);
-      setNotice('已儲存設定並即時套用。');
-      onSaved(saved);
+      const updated: SettingsResponse = await res.json();
+      setMeta(updated);
+      setDraft(structuredClone(updated.settings));
+      onSaved(updated);
+      setNotice('已儲存設定');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '儲存設定失敗');
+      setError(err instanceof Error ? err.message : '儲存失敗');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleToggleHooks = async (install: boolean) => {
-    setHooksBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await fetch(install ? '/api/hooks/install' : '/api/hooks/uninstall', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: false }),
-      });
-      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
-      const status: HooksInstallStatus = await res.json();
-      onHooksStatusChange(status);
-      setNotice(
-        install
-          ? `已安裝 Antigravity Hooks 至 ${status.configPath}`
-          : '已移除 Antigravity Hooks（仍維持背景自動輪詢）'
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '更新 Hooks 設定失敗');
-    } finally {
-      setHooksBusy(false);
-    }
-  };
-
-  const handleAddStaticDir = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft) return;
-    const path = newDirPath.trim();
-    if (!path) {
-      setError('請先點擊「瀏覽選擇」挑選資料夾路徑');
-      return;
-    }
-    const label =
-      newDirLabel.trim() ||
-      path.replace(/\/+$/, '').split('/').pop() ||
-      '自訂資料夾';
-    const next: StaticDirConfig = {
-      id: '',
-      label,
-      path,
-      enabled: true,
-      groupId: null,
-    };
-    setDraft({ ...draft, staticDirs: [...draft.staticDirs, next] });
-    setNewDirLabel('');
-    setNewDirPath('');
-    setError(null);
-  };
-
-  const handleCreateZdocGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = newZdocGroupName.trim().replace(/^zdoc\//i, '');
-    if (!cleaned) {
-      setError('請輸入 zdoc 類群名稱（例如：A、B、學習筆記、irm_project）');
-      return;
-    }
-    setCreatingZdoc(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await fetch('/api/static/folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: cleaned, parentPath: 'zdoc' }),
-      });
-      if (!res.ok) throw new Error(await readError(res, `HTTP ${res.status}`));
-      setNewZdocGroupName('');
-      setNotice(`已建立 zdoc 類群「zdoc/${cleaned}」`);
-      onRefreshTree?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '建立 zdoc 類群失敗');
-    } finally {
-      setCreatingZdoc(false);
-    }
-  };
+  const oauthReady = Boolean(localGoogleAuth?.configured || googleClientId.trim());
 
   return (
     <>
       <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
         <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
           <header className="modal-head">
-            <div>
-              <h2 className="modal-title">Antigravity 與工作區設定</h2>
-              <p className="modal-sub">
-                直連 ~/.gemini/antigravity（conversations / brain / zdoc），並透過視窗管理完整路徑
-              </p>
-            </div>
+            <h2 className="modal-title">設定</h2>
             <button type="button" className="btn-icon" onClick={onClose} aria-label="關閉">
               <IconX size={16} />
             </button>
@@ -270,11 +456,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <nav className="modal-tabs" aria-label="設定分頁">
             <button
               type="button"
+              className={`modal-tab ${activeTab === 'google' ? 'active' : ''}`}
+              onClick={() => setActiveTab('google')}
+            >
+              <IconCloud size={14} />
+              Google 帳號與權限
+            </button>
+            <button
+              type="button"
               className={`modal-tab ${activeTab === 'antigravity' ? 'active' : ''}`}
               onClick={() => setActiveTab('antigravity')}
             >
               <IconSparkle size={14} />
-              Antigravity 與 zdoc
+              Antigravity
             </button>
             <button
               type="button"
@@ -284,235 +478,456 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <IconGlobe size={14} />
               遠端知識目錄
             </button>
-            <button
-              type="button"
-              className={`modal-tab ${activeTab === 'groups' ? 'active' : ''}`}
-              onClick={() => setActiveTab('groups')}
-            >
-              <IconTag size={14} />
-              固定類群與 zdoc
-            </button>
-            <button
-              type="button"
-              className={`modal-tab ${activeTab === 'folders' ? 'active' : ''}`}
-              onClick={() => setActiveTab('folders')}
-            >
-              <IconFolder size={14} />
-              顯示與額外資料夾
-            </button>
           </nav>
 
           <div className="modal-body">
             {loading || !draft ? (
-              <div style={{ padding: 32, textAlign: 'center', color: 'var(--ink-3)' }}>
-                載入設定中...
+              <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-3)' }}>
+                載入中...
               </div>
             ) : (
               <>
                 {error && <div className="set-alert err">{error}</div>}
                 {notice && <div className="set-alert ok">{notice}</div>}
 
-                {/* TAB 1: Antigravity 與 zdoc 目錄 */}
-                {activeTab === 'antigravity' && (
+                {/* 1. Google 帳號與權限 */}
+                {activeTab === 'google' && (
                   <>
                     <div className="set-card">
-                      <div className="set-card-title">Antigravity 系統主目錄 (ANTIGRAVITY_HOME)</div>
-                      <p className="set-help">
-                        統一串聯 Antigravity 的 <code>conversations</code>（對話紀錄）、<code>brain</code>（產出文件）與即時任務進度；留空將自動偵測 <code>~/.gemini/antigravity</code>。
-                      </p>
+                      <div className="gauth-status-row">
+                        <div className="gauth-user-info">
+                          {localGoogleAuth?.picture ? (
+                            <img
+                              src={localGoogleAuth.picture}
+                              alt={localGoogleAuth.name || 'Google'}
+                              className="gauth-avatar"
+                            />
+                          ) : (
+                            <span className="gauth-avatar-fallback">G</span>
+                          )}
+                          <div>
+                            <strong>
+                              {localGoogleAuth?.signedIn
+                                ? localGoogleAuth.name || localGoogleAuth.email
+                                : '尚未登入 Google'}
+                            </strong>
+                            <div className="mono" style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                              {localGoogleAuth?.signedIn
+                                ? `${localGoogleAuth.email} · ${localGoogleAuth.grantedScopes.length} 項權限`
+                                : oauthReady
+                                  ? '點右側按鈕直接開啟 Google 登入'
+                                  : '請於下方展開設定 Client ID'}
+                            </div>
+                          </div>
+                        </div>
 
-                      <div className="set-field">
-                        <label className="set-label">ANTIGRAVITY_HOME 完整路徑</label>
-                        <div className="set-path-picker-row">
-                          <input
-                            type="text"
-                            className="ui-input mono"
-                            value={draft.antigravityHome ?? meta?.resolvedAntigravityHome ?? ''}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                antigravityHome: e.target.value.trim() ? e.target.value : null,
-                              })
-                            }
-                            placeholder="點擊右側瀏覽選擇（預設自動偵測 ~/.gemini/antigravity）"
-                            title={draft.antigravityHome ?? meta?.resolvedAntigravityHome ?? ''}
-                          />
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                           <button
                             type="button"
-                            className="btn-secondary"
-                            onClick={() =>
-                              setPickerTarget({
-                                title: '選擇 Antigravity 主目錄（如 ~/.gemini/antigravity）',
-                                initialPath:
-                                  draft.antigravityHome ||
-                                  meta?.resolvedAntigravityHome ||
-                                  '~/.gemini',
-                                showHidden: true,
-                                onApply: (picked) =>
-                                  setDraft((curr) =>
-                                    curr ? { ...curr, antigravityHome: picked } : curr
-                                  ),
-                              })
-                            }
+                            className="btn-primary btn-sm"
+                            onClick={handleStartGoogleOAuth}
+                            disabled={googleBusy || !oauthReady}
                           >
-                            <IconFolderOpen size={14} />
-                            瀏覽選擇
+                            {localGoogleAuth?.signedIn ? '更新權限' : '登入 Google'}
                           </button>
-                          {draft.antigravityHome && (
+                          {localGoogleAuth?.signedIn && (
                             <button
                               type="button"
                               className="btn-ghost btn-sm"
-                              onClick={() => setDraft({ ...draft, antigravityHome: null })}
+                              onClick={handleLogoutGoogle}
+                              disabled={googleBusy}
                             >
-                              自動偵測
+                              登出
                             </button>
                           )}
                         </div>
                       </div>
+                    </div>
 
+                    <div className="set-card">
+                      <div className="set-card-title">Google 官方權限（Scopes）</div>
+                      <div className="gauth-scope-list">
+                        {(localGoogleAuth?.scopeCatalog ?? []).map((sc) => {
+                          const checked = sc.required || selectedScopes.includes(sc.uri);
+                          return (
+                            <label
+                              key={sc.uri}
+                              className={`gauth-scope-row ${sc.granted ? 'is-granted' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={sc.required}
+                                onChange={() => toggleScopeSelection(sc.uri, sc.required)}
+                              />
+                              <div className="gauth-scope-body">
+                                <div className="gauth-scope-top">
+                                  <strong>{sc.label}</strong>
+                                  <span
+                                    className={`gauth-scope-pill ${
+                                      sc.granted ? 'is-ok' : sc.required ? 'is-req' : 'is-off'
+                                    }`}
+                                  >
+                                    {sc.granted ? '已授權' : sc.required ? '必選' : '未授權'}
+                                  </span>
+                                </div>
+                                <code className="gauth-scope-uri">{sc.uri}</code>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Unified Encrypted Privacy Vault (integrated in Google tab — keeps 3 tabs) */}
+                    <div className="set-card">
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          marginBottom: 8,
+                        }}
+                      >
+                        <div className="set-card-title" style={{ marginBottom: 0 }}>
+                          加密隱私保險箱（AES-256-GCM · 同步至 Drive）
+                        </div>
+                        <span
+                          className={`gauth-scope-pill ${
+                            vaultStatus?.unlocked ? 'is-ok' : vaultStatus?.initialized ? 'is-req' : 'is-off'
+                          }`}
+                        >
+                          {vaultStatus?.unlocked
+                            ? '🔓 已解鎖'
+                            : vaultStatus?.initialized
+                              ? '🔒 已加密上鎖'
+                              : '尚未建立'}
+                        </span>
+                      </div>
+
+                      {!vaultStatus?.unlocked ? (
+                        <form onSubmit={handleVaultInitOrUnlock} className="set-path-picker-row">
+                          <input
+                            type="password"
+                            className="ui-input sm"
+                            value={vaultPassphrase}
+                            onChange={(e) => setVaultPassphrase(e.target.value)}
+                            placeholder={
+                              vaultStatus?.initialized
+                                ? '輸入主密碼解鎖（密碼僅存記憶體）'
+                                : '設定主密碼建立保險箱（自動匯入本機金鑰）'
+                            }
+                          />
+                          <button type="submit" className="btn-primary btn-sm" disabled={vaultBusy}>
+                            {vaultBusy
+                              ? '處理中...'
+                              : vaultStatus?.initialized
+                                ? '解鎖'
+                                : '建立並加密'}
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              marginBottom: 10,
+                            }}
+                          >
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              {vaultStatus.serviceSummary?.hasGoogleOauth && (
+                                <span className="gauth-scope-pill is-ok">Google OAuth ✓</span>
+                              )}
+                              {vaultStatus.serviceSummary?.hasJira && (
+                                <span className="gauth-scope-pill is-ok">Jira PAT ✓</span>
+                              )}
+                              {vaultStatus.serviceSummary?.hasGitlab && (
+                                <span className="gauth-scope-pill is-ok">GitLab PAT ✓</span>
+                              )}
+                              {(vaultStatus.serviceSummary?.remoteHostCount ?? 0) > 0 && (
+                                <span className="gauth-scope-pill is-ok">
+                                  SSH ×{vaultStatus.serviceSummary?.remoteHostCount}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={handleVaultImportLocal}
+                                disabled={vaultBusy}
+                              >
+                                同步本機憑證
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-ghost btn-sm"
+                                onClick={handleVaultLock}
+                                disabled={vaultBusy}
+                              >
+                                上鎖
+                              </button>
+                            </div>
+                          </div>
+
+                          {vaultStatus.customSecrets.length > 0 && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                                marginBottom: 10,
+                              }}
+                            >
+                              {vaultStatus.customSecrets.map((sec) => {
+                                const shown = !!revealedIds[sec.id];
+                                return (
+                                  <div
+                                    key={sec.id}
+                                    className="set-hint-box"
+                                    style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                                  >
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                      <strong>{sec.label}</strong>
+                                      {sec.username && (
+                                        <span className="mono" style={{ marginLeft: 8, fontSize: 12 }}>
+                                          {sec.username}
+                                        </span>
+                                      )}
+                                      <div className="mono" style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                                        {shown ? sec.secret : '••••••••••••'}
+                                        {sec.note ? ` · ${sec.note}` : ''}
+                                      </div>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 4 }}>
+                                      <button
+                                        type="button"
+                                        className="btn-ghost btn-sm"
+                                        onClick={() =>
+                                          setRevealedIds((p) => ({ ...p, [sec.id]: !p[sec.id] }))
+                                        }
+                                      >
+                                        {shown ? '隱藏' : '檢視'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-ghost btn-sm"
+                                        onClick={() => {
+                                          void navigator.clipboard.writeText(sec.secret);
+                                          setNotice(`已複製「${sec.label}」`);
+                                        }}
+                                      >
+                                        <IconCopy size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-ghost btn-sm"
+                                        onClick={() => void handleVaultDeleteSecret(sec.id)}
+                                        disabled={vaultBusy}
+                                      >
+                                        <IconTrash size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <form
+                            onSubmit={handleVaultAddSecret}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1fr 1fr 1fr auto',
+                              gap: 6,
+                            }}
+                          >
+                            <input
+                              type="text"
+                              className="ui-input sm"
+                              placeholder="項目名稱 *"
+                              value={newSecLabel}
+                              onChange={(e) => setNewSecLabel(e.target.value)}
+                              required
+                            />
+                            <input
+                              type="text"
+                              className="ui-input sm"
+                              placeholder="帳號（選填）"
+                              value={newSecUser}
+                              onChange={(e) => setNewSecUser(e.target.value)}
+                            />
+                            <input
+                              type="password"
+                              className="ui-input sm"
+                              placeholder="密碼 / Token"
+                              value={newSecVal}
+                              onChange={(e) => setNewSecVal(e.target.value)}
+                            />
+                            <button type="submit" className="btn-primary btn-sm" disabled={vaultBusy}>
+                              <IconPlus size={12} />
+                              新增
+                            </button>
+                          </form>
+                        </>
+                      )}
+                    </div>
+
+                    <details className="set-card" open={!oauthReady}>
+                      <summary
+                        className="set-card-title"
+                        style={{ cursor: 'pointer', marginBottom: 0, userSelect: 'none' }}
+                      >
+                        進階：Google OAuth Client 設定
+                        {localGoogleAuth?.configuredByEnv && (
+                          <span className="gauth-scope-pill is-ok" style={{ marginLeft: 8 }}>
+                            .env 已載入
+                          </span>
+                        )}
+                      </summary>
+
+                      <form onSubmit={handleSaveGoogleConfig} style={{ marginTop: 12 }}>
+                        <div className="set-field">
+                          <label className="set-label">Client ID</label>
+                          <input
+                            type="text"
+                            className="ui-input mono"
+                            value={googleClientId}
+                            onChange={(e) => setGoogleClientId(e.target.value)}
+                            placeholder="xxxxxx.apps.googleusercontent.com"
+                          />
+                        </div>
+
+                        <div className="set-field">
+                          <label className="set-label">
+                            Client Secret（{localGoogleAuth?.hasClientSecret ? localGoogleAuth.maskedClientSecret : '未設定'}）
+                          </label>
+                          <input
+                            type="password"
+                            className="ui-input mono"
+                            value={googleClientSecret}
+                            onChange={(e) => setGoogleClientSecret(e.target.value)}
+                            placeholder={localGoogleAuth?.hasClientSecret ? '留空維持原值' : 'GOCSPX-...'}
+                          />
+                        </div>
+
+                        <div className="set-field">
+                          <label className="set-label">GCP Project ID（選填）</label>
+                          <input
+                            type="text"
+                            className="ui-input mono"
+                            value={googleProjectId}
+                            onChange={(e) => setGoogleProjectId(e.target.value)}
+                            placeholder="選填"
+                          />
+                        </div>
+
+                        <div className="set-field">
+                          <label className="set-label">Redirect URI</label>
+                          <div className="set-path-picker-row">
+                            <input
+                              type="text"
+                              className="ui-input mono"
+                              value={googleRedirectUri}
+                              onChange={(e) => setGoogleRedirectUri(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary btn-sm"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(googleRedirectUri);
+                                setNotice('已複製 Redirect URI');
+                              }}
+                            >
+                              <IconCopy size={12} />
+                              複製
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                          <button type="submit" className="btn-secondary btn-sm" disabled={googleBusy}>
+                            <IconSave size={12} />
+                            儲存
+                          </button>
+                        </div>
+                      </form>
+                    </details>
+                  </>
+                )}
+
+                {/* 2. Antigravity */}
+                {activeTab === 'antigravity' && (
+                  <>
+                    <div className="set-card">
+                      <div className="set-card-title">ANTIGRAVITY_HOME</div>
+                      <div className="set-path-picker-row">
+                        <input
+                          type="text"
+                          className="ui-input mono"
+                          value={draft.antigravityHome ?? meta?.resolvedAntigravityHome ?? ''}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              antigravityHome: e.target.value.trim() ? e.target.value : null,
+                            })
+                          }
+                          placeholder="自動偵測 ~/.gemini/antigravity"
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() =>
+                            setPickerTarget({
+                              title: '選擇 Antigravity 目錄',
+                              initialPath:
+                                draft.antigravityHome ||
+                                meta?.resolvedAntigravityHome ||
+                                '~/.gemini',
+                              showHidden: true,
+                              onApply: (picked) =>
+                                setDraft((curr) =>
+                                  curr ? { ...curr, antigravityHome: picked } : curr
+                                ),
+                            })
+                          }
+                        >
+                          <IconFolderOpen size={14} />
+                          瀏覽
+                        </button>
+                      </div>
                       {meta && (
-                        <div className="set-hint-box">
+                        <div className="set-hint-box" style={{ marginTop: 8 }}>
                           <span
                             className={`status-dot ${meta.antigravityConnected ? 'done' : 'idle'}`}
                           />
                           <span className="full-path-text">
                             {meta.antigravityConnected
-                              ? `已連線串聯：${meta.resolvedAntigravityHome}`
-                              : '尚未偵測到有效的 Antigravity brain 目錄'}
+                              ? `已偵測：${meta.resolvedAntigravityHome}`
+                              : '未偵測到本機 Antigravity（頂欄監控自動隱藏）'}
                           </span>
                         </div>
                       )}
                     </div>
 
                     <div className="set-card">
-                      <div className="set-card-title">zdoc 個人文件庫根目錄</div>
-                      <p className="set-help">
-                        預設位於 <code>~/.gemini/antigravity/zdoc</code>。此目錄下的每個第一層子資料夾（如 <code>zdoc/A</code>、<code>zdoc/B</code>）會自動成為左側 Sidebar 類群，並可手動同步至 Google Drive。
-                      </p>
-
-                      <div className="set-field">
-                        <label className="set-label">zdoc 根目錄完整路徑</label>
-                        <div className="set-path-picker-row">
-                          <input
-                            type="text"
-                            className="ui-input mono"
-                            value={draft.zdocRoot ?? meta?.resolvedZdocRoot ?? ''}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                zdocRoot: e.target.value.trim() ? e.target.value : null,
-                              })
-                            }
-                            placeholder="預設跟隨 <ANTIGRAVITY_HOME>/zdoc"
-                            title={draft.zdocRoot ?? meta?.resolvedZdocRoot ?? ''}
-                          />
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() =>
-                              setPickerTarget({
-                                title: '選擇 zdoc 根目錄',
-                                initialPath:
-                                  draft.zdocRoot ||
-                                  meta?.resolvedZdocRoot ||
-                                  meta?.resolvedAntigravityHome ||
-                                  null,
-                                showHidden: true,
-                                onApply: (picked) =>
-                                  setDraft((curr) =>
-                                    curr ? { ...curr, zdocRoot: picked } : curr
-                                  ),
-                              })
-                            }
-                          >
-                            <IconFolderOpen size={14} />
-                            瀏覽選擇
-                          </button>
-                          {draft.zdocRoot && (
-                            <button
-                              type="button"
-                              className="btn-ghost btn-sm"
-                              onClick={() => setDraft({ ...draft, zdocRoot: null })}
-                            >
-                              重設預設
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="set-card">
-                      <div className="set-card-title">Google 帳號連線狀態（Antigravity）</div>
-                      <p className="set-help">
-                        nina-sui 會自動檢查本機 Antigravity 的 Google 帳號連線狀態；尚未登入時將於畫面上方主動提醒。
-                      </p>
+                      <div className="set-card-title">Lifecycle Hooks</div>
                       <div
                         className="set-hint-box"
                         style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
                           <span
-                            className={`status-dot ${googleAccount?.connected ? 'done' : 'error'}`}
+                            className={`status-dot ${hooksStatus?.installed ? 'done' : 'idle'}`}
                           />
-                          <strong>
-                            {googleAccount?.connected
-                              ? googleAccount.accountEmail
-                                ? `已連線：${googleAccount.accountEmail}`
-                                : '已偵測到 Google 帳號連線'
-                              : googleAccount?.message || '尚未偵測到 Antigravity 登入 Google 帳號'}
-                          </strong>
+                          {hooksStatus?.installed ? '已啟用' : '未啟用'}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={onRecheckGoogleAccount}
-                        >
-                          <IconRefresh size={13} />
-                          重新檢查連線
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="set-card">
-                      <div className="set-card-title">自動主動推送（啟動自動掛鉤 · Lifecycle Hooks）</div>
-                      <p className="set-help">
-                        <strong>自動掛鉤機制：</strong>只要 nina-sui 與 Antigravity 皆已啟動，系統會自動安裝並更新全域 Hooks，零延遲將任務進度與產出推送至動態任務流程。
-                      </p>
-
-                      <div
-                        className="set-hint-box"
-                        style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 3,
-                            minWidth: 0,
-                            flex: 1,
-                          }}
-                        >
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              fontWeight: 600,
-                            }}
-                          >
-                            <span
-                              className={`status-dot ${hooksStatus?.installed ? 'done' : 'idle'}`}
-                            />
-                            {hooksStatus?.installed
-                              ? `已啟用主動推送（${hooksStatus.scope === 'project' ? '專案範圍' : '全域設定'}）`
-                              : '尚未啟用（目前使用背景自動輪詢）'}
-                          </span>
-                          {hooksStatus?.configPath && (
-                            <code className="full-path-text">{hooksStatus.configPath}</code>
-                          )}
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        <div style={{ display: 'flex', gap: 6 }}>
                           {hooksStatus?.installed ? (
                             <button
                               type="button"
@@ -520,7 +935,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onClick={() => handleToggleHooks(false)}
                               disabled={hooksBusy}
                             >
-                              {hooksBusy ? '處理中...' : '停用移除'}
+                              移除
                             </button>
                           ) : (
                             <button
@@ -529,7 +944,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onClick={() => handleToggleHooks(true)}
                               disabled={hooksBusy}
                             >
-                              {hooksBusy ? '安裝中...' : '一鍵啟用 Hooks'}
+                              啟用 Hooks
                             </button>
                           )}
                           <button
@@ -540,353 +955,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               setCopiedCmd(true);
                               window.setTimeout(() => setCopiedCmd(false), 1600);
                             }}
-                            title="複製終端機安裝指令"
                           >
                             {copiedCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                            {copiedCmd ? '已複製' : '複製指令'}
+                            {copiedCmd ? '已複製' : '指令'}
                           </button>
                         </div>
                       </div>
                     </div>
 
                     <div className="set-card">
-                      <div className="set-card-title">遠端 Server 即時動態節點（HeartBeat）</div>
-                      <p className="set-help">
-                        在其他有安裝 Antigravity 的遠端 Server 貼上單行安裝指令（免裝 nina-sui / Docker），即可透過標準公司內網或 <code>ssh -R 4173:127.0.0.1:4173</code> 將各台遠端機器的即時任務狀態推送回本機動態面板（TTL 自動管理離線節點）。
-                      </p>
-                      <div className="set-field" style={{ marginBottom: 8 }}>
-                        <label className="set-label">
-                          Hub 接收位址（SSH 反向通道填 <code>http://127.0.0.1:4173</code>，內網直連填主機位址）
-                        </label>
-                        <div className="set-path-picker-row">
-                          <input
-                            type="url"
-                            className="ui-input sm mono"
-                            value={remoteHubUrl}
-                            onChange={(e) => setRemoteHubUrl(e.target.value)}
-                            placeholder="http://127.0.0.1:4173"
-                          />
-                          <button
-                            type="button"
-                            className="btn-primary btn-sm"
-                            onClick={() => {
-                              if (!remoteScript) return;
-                              navigator.clipboard
-                                ?.writeText(remoteScript.installCommand)
-                                .catch(() => {});
-                              setCopiedRemoteCmd(true);
-                              window.setTimeout(() => setCopiedRemoteCmd(false), 1800);
-                            }}
-                            disabled={!remoteScript}
-                          >
-                            {copiedRemoteCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                            {copiedRemoteCmd ? '已複製遠端安裝指令' : '複製遠端安裝指令'}
-                          </button>
-                        </div>
-                      </div>
-                      {remoteScript && (
-                        <div className="set-hint-box" style={{ justifyContent: 'space-between' }}>
-                          <span className="mono" style={{ fontSize: 11.5 }}>
-                            安全權杖 X-Nina-Live-Token：{remoteScript.maskedToken}
-                          </span>
-                          <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
-                            TTL：≤30s 線上 · 31~90s 延遲 · &gt;90s 離線
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {/* TAB: 遠端多來源知識目錄 */}
-                {activeTab === 'remote' && <RemoteSourcesTab onChanged={onRefreshTree} />}
-
-                {/* TAB 2: 固定類群與 zdoc */}
-                {activeTab === 'groups' && (
-                  <>
-                    <div className="set-card">
-                      <div className="set-card-title">Sidebar 固定類群架構</div>
-                      <p className="set-help">
-                        左側欄固定依序呈現 <code>conversations</code>（對話紀錄）、<code>brain</code>（產出文件），以及你在 <code>zdoc/</code> 建立的各個主題類群。
-                      </p>
-
-                      <div className="set-fixed-group-list">
-                        <div className="set-fixed-group-row">
-                          <span className="group-dot" style={{ backgroundColor: '#0891b2' }} />
-                          <strong>conversations（對話紀錄）</strong>
-                          <span className="set-badge-fixed">系統固定</span>
-                        </div>
-                        <div className="set-fixed-group-row">
-                          <span className="group-dot" style={{ backgroundColor: '#7c3aed' }} />
-                          <strong>brain（產出文件）</strong>
-                          <span className="set-badge-fixed">系統固定</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="set-card">
-                      <div className="set-card-title">
-                        已建立的 zdoc 類群 ({zdocGroups.length})
-                      </div>
-                      <p className="set-help">
-                        每個 <code>zdoc/&lt;名稱&gt;</code> 對應實體資料夾 <code>{meta?.resolvedZdocRoot || '~/.gemini/antigravity/zdoc'}/&lt;名稱&gt;</code>，可直接在左側建立檔案或手動同步至 Google Drive。
-                      </p>
-
-                      {zdocGroups.length === 0 ? (
-                        <div className="set-help" style={{ padding: '4px 0 8px' }}>
-                          目前 <code>zdoc</code> 保持乾淨，尚未建立類群。請於下方新增你的第一個類群（例如 <code>A</code>、<code>B</code>）。
-                        </div>
-                      ) : (
-                        <div className="set-fixed-group-list" style={{ marginBottom: 10 }}>
-                          {zdocGroups.map((gid) => (
-                            <div key={gid} className="set-fixed-group-row">
-                              <span className="group-dot" style={{ backgroundColor: '#2563eb' }} />
-                              <code>{gid}</code>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <form onSubmit={handleCreateZdocGroup} className="set-inline-row">
+                      <div className="set-card-title">遠端 HeartBeat 節點</div>
+                      <div className="set-path-picker-row">
                         <input
-                          type="text"
-                          className="ui-input sm"
-                          placeholder="輸入新 zdoc 類群名稱（如 A、B、學習筆記、irm_project）"
-                          value={newZdocGroupName}
-                          onChange={(e) => setNewZdocGroupName(e.target.value)}
+                          type="url"
+                          className="ui-input sm mono"
+                          value={remoteHubUrl}
+                          onChange={(e) => setRemoteHubUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:4173"
                         />
                         <button
-                          type="submit"
+                          type="button"
                           className="btn-primary btn-sm"
-                          disabled={creatingZdoc}
+                          onClick={() => {
+                            if (!remoteScript) return;
+                            navigator.clipboard
+                              ?.writeText(remoteScript.installCommand)
+                              .catch(() => {});
+                            setCopiedRemoteCmd(true);
+                            window.setTimeout(() => setCopiedRemoteCmd(false), 1800);
+                          }}
+                          disabled={!remoteScript}
                         >
-                          <IconPlus size={13} />
-                          {creatingZdoc ? '建立中...' : '新增 zdoc 類群'}
+                          {copiedRemoteCmd ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                          {copiedRemoteCmd ? '已複製' : '複製安裝指令'}
                         </button>
-                      </form>
-                    </div>
-                  </>
-                )}
-
-                {/* TAB 3: 顯示與額外資料夾 */}
-                {activeTab === 'folders' && (
-                  <>
-                    <div className="set-card">
-                      <div className="set-card-title">顯示選項</div>
-                      <label className="set-switch">
-                        <input
-                          type="checkbox"
-                          checked={draft.showAntigravityConversations}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              showAntigravityConversations: e.target.checked,
-                            })
-                          }
-                        />
-                        <div>
-                          <div className="set-switch-title">顯示 conversations（對話紀錄）</div>
-                          <div className="set-switch-desc">
-                            自動列出 ~/.gemini/antigravity 最近 25 筆對話紀錄並轉換為易讀書本格式
-                          </div>
-                        </div>
-                      </label>
-
-                      <label className="set-switch">
-                        <input
-                          type="checkbox"
-                          checked={draft.showAntigravityBrain}
-                          onChange={(e) =>
-                            setDraft({ ...draft, showAntigravityBrain: e.target.checked })
-                          }
-                        />
-                        <div>
-                          <div className="set-switch-title">顯示 brain（產出文件）</div>
-                          <div className="set-switch-desc">
-                            自動列出最近 20 個含靜態產出的 Antigravity 對話目錄，支援閱讀、編輯與歸檔至 zdoc
-                          </div>
-                        </div>
-                      </label>
-                    </div>
-
-                    <div className="set-card">
-                      <div className="set-card-title">
-                        額外掛載的自訂資料夾 ({draft.staticDirs.length})
                       </div>
-                      <p className="set-help">
-                        若除 <code>conversations</code>、<code>brain</code> 與 <code>zdoc</code> 外，還想掛載其他本機資料夾，可點擊「瀏覽選擇」加入。
-                      </p>
-
-                      {draft.staticDirs.map((dir, idx) => (
-                        <div key={`${dir.id}-${idx}`} className="set-dir-card">
-                          <div className="set-dir-card-top">
-                            <input
-                              type="checkbox"
-                              checked={dir.enabled}
-                              onChange={(e) =>
-                                setDraft({
-                                  ...draft,
-                                  staticDirs: draft.staticDirs.map((d, i) =>
-                                    i === idx ? { ...d, enabled: e.target.checked } : d
-                                  ),
-                                })
-                              }
-                            />
-                            <input
-                              type="text"
-                              className="ui-input sm"
-                              style={{ width: 160 }}
-                              value={dir.label}
-                              onChange={(e) =>
-                                setDraft({
-                                  ...draft,
-                                  staticDirs: draft.staticDirs.map((d, i) =>
-                                    i === idx ? { ...d, label: e.target.value } : d
-                                  ),
-                                })
-                              }
-                              placeholder="顯示名稱"
-                            />
-                            <div style={{ flex: 1 }} />
-                            <button
-                              type="button"
-                              className="btn-icon sm"
-                              onClick={() =>
-                                setDraft({
-                                  ...draft,
-                                  staticDirs: draft.staticDirs.filter((_, i) => i !== idx),
-                                })
-                              }
-                              title="移除此資料夾"
-                            >
-                              <IconTrash size={14} />
-                            </button>
-                          </div>
-
-                          <div className="set-path-picker-row">
-                            <input
-                              type="text"
-                              className="ui-input sm mono"
-                              value={dir.path}
-                              onChange={(e) =>
-                                setDraft({
-                                  ...draft,
-                                  staticDirs: draft.staticDirs.map((d, i) =>
-                                    i === idx ? { ...d, path: e.target.value } : d
-                                  ),
-                                })
-                              }
-                              title={dir.path}
-                            />
-                            <button
-                              type="button"
-                              className="btn-secondary btn-sm"
-                              onClick={() =>
-                                setPickerTarget({
-                                  title: `更換「${dir.label || '自訂資料夾'}」路徑`,
-                                  initialPath: dir.path || meta?.resolvedZdocRoot || null,
-                                  onApply: (picked) =>
-                                    setDraft((curr) =>
-                                      curr
-                                        ? {
-                                            ...curr,
-                                            staticDirs: curr.staticDirs.map((d, i) =>
-                                              i === idx ? { ...d, path: picked } : d
-                                            ),
-                                          }
-                                        : curr
-                                    ),
-                                })
-                              }
-                            >
-                              <IconFolderOpen size={13} />
-                              瀏覽選擇
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-
-                      <form className="set-add-dir-box" onSubmit={handleAddStaticDir}>
-                        <div className="set-dir-card-top">
-                          <input
-                            type="text"
-                            className="ui-input sm"
-                            style={{ flex: 1 }}
-                            placeholder="顯示名稱（選填，預設為資料夾名）"
-                            value={newDirLabel}
-                            onChange={(e) => setNewDirLabel(e.target.value)}
-                          />
-                        </div>
-
-                        <div className="set-path-picker-row">
-                          <input
-                            type="text"
-                            className="ui-input sm mono"
-                            placeholder="點擊右側「瀏覽選擇」挑選完整資料夾路徑..."
-                            value={newDirPath}
-                            onChange={(e) => setNewDirPath(e.target.value)}
-                            title={newDirPath}
-                          />
-                          <button
-                            type="button"
-                            className="btn-secondary btn-sm"
-                            onClick={() =>
-                              setPickerTarget({
-                                title: '選擇要額外掛載的資料夾',
-                                initialPath:
-                                  newDirPath ||
-                                  meta?.resolvedZdocRoot ||
-                                  meta?.repoRootPath ||
-                                  null,
-                                onApply: (picked) => {
-                                  setNewDirPath(picked);
-                                  if (!newDirLabel.trim()) {
-                                    const base = picked.replace(/\/+$/, '').split('/').pop() || '';
-                                    if (base) setNewDirLabel(base);
-                                  }
-                                },
-                              })
-                            }
-                          >
-                            <IconFolderOpen size={13} />
-                            瀏覽選擇
-                          </button>
-                          <button type="submit" className="btn-primary btn-sm">
-                            <IconPlus size={13} />
-                            加入清單
-                          </button>
-                        </div>
-                      </form>
                     </div>
                   </>
                 )}
+
+                {/* 3. 遠端知識目錄 */}
+                {activeTab === 'remote' && <RemoteSourcesTab onChanged={onRefreshTree} />}
               </>
             )}
           </div>
 
           <footer className="modal-foot">
-            <div className="modal-foot-meta" title={meta?.settingsFilePath}>
-              {meta?.settingsFilePath}
-            </div>
+            <div />
             <div className="modal-foot-actions">
               <button type="button" className="btn-ghost" onClick={onClose}>
                 關閉
               </button>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={handleSave}
-                disabled={saving || loading || !draft}
-              >
-                <IconSave size={14} />
-                {saving ? '儲存中...' : '儲存並套用'}
-              </button>
+              {activeTab === 'antigravity' && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={handleSave}
+                  disabled={saving || loading || !draft}
+                >
+                  <IconSave size={14} />
+                  {saving ? '儲存中...' : '儲存'}
+                </button>
+              )}
             </div>
           </footer>
         </div>
       </div>
 
-      {/* Windowed Directory Browser Modal */}
       <FolderPickerModal
         open={pickerTarget !== null}
         title={pickerTarget?.title || '選擇資料夾'}

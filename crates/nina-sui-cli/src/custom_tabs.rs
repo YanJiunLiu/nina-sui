@@ -4,6 +4,10 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomTabManifest {
@@ -13,6 +17,8 @@ pub struct CustomTabManifest {
     pub icon: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default = "default_true")]
+    pub backup_to_gdrive: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -49,6 +55,8 @@ pub struct CustomTabPlan {
     pub api_endpoints: Vec<String>,
     #[serde(default)]
     pub preview_html: String,
+    #[serde(default = "default_true")]
+    pub backup_to_gdrive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -520,6 +528,7 @@ fn guided_local_discuss(req: &CustomTabGeminiDiscussRequest, warning: Option<Str
             ],
             api_endpoints: vec![],
             preview_html: String::new(),
+            backup_to_gdrive: true,
         }
     });
 
@@ -607,60 +616,64 @@ pub async fn run_custom_tab_gemini_discuss(
         }}"
     );
 
-    let agy_res = crate::mcp::ask_antigravity_gemini(
+    let oauth_model = std::env::var("NINA_GEMINI_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| crate::google_auth::DEFAULT_GEMINI_MODEL.to_string());
+
+    let gemini_res = crate::google_auth::call_gemini_with_google_oauth(
         repo_root,
-        &prompt,
         None,
-        req.conversation_id.as_deref(),
+        &prompt,
         false,
+        65,
     )
     .await;
 
-    if agy_res.ok {
-        if let Some(val) = extract_json_object(&agy_res.response) {
-            let reply = val
-                .get("reply")
-                .and_then(|v| v.as_str())
-                .unwrap_or("已更新分頁設計規劃。")
-                .to_string();
-            let phase = val
-                .get("phase")
-                .and_then(|v| v.as_str())
-                .unwrap_or(if val.get("plan").map(|p| p.is_object()).unwrap_or(false) {
-                    "plan_ready"
-                } else {
-                    "discuss"
-                })
-                .to_string();
-            let mut plan: Option<CustomTabPlan> = val
-                .get("plan")
-                .filter(|v| v.is_object())
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
-            if let Some(ref mut p) = plan {
-                if p.id.is_none() {
-                    p.id = req.editing_tab_id.clone();
+    match gemini_res {
+        Ok(text) => {
+            if let Some(val) = extract_json_object(&text) {
+                let reply = val
+                    .get("reply")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("已更新分頁設計規劃。")
+                    .to_string();
+                let phase = val
+                    .get("phase")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if val.get("plan").map(|p| p.is_object()).unwrap_or(false) {
+                        "plan_ready"
+                    } else {
+                        "discuss"
+                    })
+                    .to_string();
+                let mut plan: Option<CustomTabPlan> = val
+                    .get("plan")
+                    .filter(|v| v.is_object())
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                if let Some(ref mut p) = plan {
+                    if p.id.is_none() {
+                        p.id = req.editing_tab_id.clone();
+                    }
+                    if p.preview_html.trim().is_empty() {
+                        p.preview_html = build_fallback_preview_html(p);
+                    }
                 }
-                if p.preview_html.trim().is_empty() {
-                    p.preview_html = build_fallback_preview_html(p);
-                }
+                return CustomTabGeminiDiscussResponse {
+                    mode: "google_oauth_gemini".to_string(),
+                    model: format!("Google Gemini · {oauth_model}"),
+                    reply,
+                    phase,
+                    plan,
+                    conversation_id: req.conversation_id.clone(),
+                    warning: None,
+                };
             }
-            return CustomTabGeminiDiscussResponse {
-                mode: "antigravity_agy".to_string(),
-                model: if agy_res.model.trim().is_empty() {
-                    "antigravity-gemini".to_string()
-                } else {
-                    agy_res.model
-                },
-                reply,
-                phase,
-                plan,
-                conversation_id: agy_res.conversation_id,
-                warning: None,
-            };
+            guided_local_discuss(&req, Some("Google Gemini 回覆非標準 JSON，已切換為本機結構化預覽。".to_string()))
         }
+        Err(err) => guided_local_discuss(&req, Some(err.message().to_string())),
     }
-
-    guided_local_discuss(&req, agy_res.error)
 }
 
 /// 階段 4：確認 Implementation Plan 後，生成完整互動式 `app.html` 並永久寫入 `.nina-sui/custom_tabs/<id>/`（0 秒即時渲染）
@@ -702,23 +715,24 @@ pub async fn execute_custom_tab_plan(
         【已確認的 Implementation Plan】\n{plan_json}"
     );
 
-    let agy_res = crate::mcp::ask_antigravity_gemini(
+    let gemini_res = crate::google_auth::call_gemini_with_google_oauth(
         repo_root,
-        &build_prompt,
         None,
-        req.conversation_id.as_deref(),
+        &build_prompt,
         false,
+        75,
     )
     .await;
 
-    let (html, mode) = if agy_res.ok {
-        if let Some(extracted) = extract_html_document(&agy_res.response) {
-            (extracted, "antigravity_agy".to_string())
-        } else {
-            (build_fallback_app_html(&req.plan), "local_template".to_string())
+    let (html, mode) = match gemini_res {
+        Ok(text) => {
+            if let Some(extracted) = extract_html_document(&text) {
+                (extracted, "google_oauth_gemini".to_string())
+            } else {
+                (build_fallback_app_html(&req.plan), "local_template".to_string())
+            }
         }
-    } else {
-        (build_fallback_app_html(&req.plan), "local_template".to_string())
+        Err(_) => (build_fallback_app_html(&req.plan), "local_template".to_string()),
     };
 
     let now = Utc::now().to_rfc3339();
@@ -737,6 +751,7 @@ pub async fn execute_custom_tab_plan(
             req.plan.icon.trim().to_string()
         },
         description: req.plan.description.trim().to_string(),
+        backup_to_gdrive: req.plan.backup_to_gdrive,
         created_at,
         updated_at: now,
     };

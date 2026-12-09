@@ -139,7 +139,7 @@ export const BookOutline: React.FC<BookOutlineProps> = ({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => onOpenSettings('folders')}
+              onClick={() => onOpenSettings('google')}
             >
               <IconSettings size={14} />
               前往資料夾來源設定

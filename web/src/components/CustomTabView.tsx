@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CustomTabDetail } from '../types/companion';
+import type { CustomTabDetail, GoogleAuthStatusPublic } from '../types/companion';
 import { IconRefresh, IconSparkle, IconTrash } from './Icons';
 
 interface CustomTabViewProps {
   tabId: string;
+  googleAuth?: GoogleAuthStatusPublic | null;
+  onQuickGoogleLogin?: () => void;
+  onOpenGoogleSettings?: () => void;
   onEditWithGemini: (tab: CustomTabDetail) => void;
   onDeleted: (tabId: string) => void;
   onNotify: (message: string, isError?: boolean) => void;
@@ -61,10 +64,14 @@ function injectBridgeSdk(rawHtml: string, tabId: string): string {
 
 export const CustomTabView: React.FC<CustomTabViewProps> = ({
   tabId,
+  googleAuth,
+  onQuickGoogleLogin,
+  onOpenGoogleSettings,
   onEditWithGemini,
   onDeleted,
   onNotify,
 }) => {
+  const canUseGemini = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.gemini);
   const [detail, setDetail] = useState<CustomTabDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
@@ -177,6 +184,18 @@ export const CustomTabView: React.FC<CustomTabViewProps> = ({
         <div className="custom-tab-meta">
           <IconSparkle size={15} />
           <strong>{detail.manifest.title}</strong>
+          <span
+            className={`custom-tab-backup-pill ${
+              detail.manifest.backupToGdrive === false ? 'is-local' : 'is-cloud'
+            }`}
+            title={
+              detail.manifest.backupToGdrive === false
+                ? '此分頁僅留存本機，不上傳至 Google Drive'
+                : '已啟用 Google Drive 備份（納入 schema/custom_tabs/）'
+            }
+          >
+            {detail.manifest.backupToGdrive === false ? '僅存本機' : '☁️ Drive 備份'}
+          </span>
           {detail.manifest.description && (
             <span className="custom-tab-desc">{detail.manifest.description}</span>
           )}
@@ -184,11 +203,27 @@ export const CustomTabView: React.FC<CustomTabViewProps> = ({
         <div className="custom-tab-actions">
           <button
             type="button"
-            className="btn-secondary btn-sm"
-            onClick={() => onEditWithGemini(detail)}
+            className={`btn-secondary btn-sm ${!canUseGemini ? 'is-google-locked' : ''}`}
+            onClick={() => {
+              if (!googleAuth?.signedIn) {
+                onQuickGoogleLogin?.();
+                return;
+              }
+              if (!googleAuth.capabilities.gemini) {
+                onNotify('尚未授權 Gemini AI 權限，請於「設定 → Google 帳號與權限」勾選並更新權限', true);
+                onOpenGoogleSettings?.();
+                return;
+              }
+              onEditWithGemini(detail);
+            }}
+            title={
+              canUseGemini
+                ? '使用 Google Gemini 修改此分頁'
+                : '🔒 需先登入 Google 帳號並授權 Gemini AI 權限'
+            }
           >
             <IconSparkle size={12} />
-            用 Gemini 修改此分頁
+            {canUseGemini ? '用 Gemini 修改此分頁' : '🔒 用 Gemini 修改此分頁'}
           </button>
           <button
             type="button"

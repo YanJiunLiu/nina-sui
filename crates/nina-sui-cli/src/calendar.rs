@@ -295,6 +295,12 @@ impl DailyRecord {
             item.subtasks = cleaned_sub;
             cleaned_works.push(item);
         }
+        // 每日工作清單統一依 IEINBUIS-* 編號由大到小排序
+        cleaned_works.sort_by(|a, b| {
+            let ka = a.jira_key.as_deref().unwrap_or(&a.title);
+            let kb = b.jira_key.as_deref().unwrap_or(&b.title);
+            crate::jira::compare_jira_keys_desc(ka, kb)
+        });
         self.work_tasks = cleaned_works;
     }
 
@@ -492,8 +498,39 @@ fn gemini_config_path(repo_root: &Path) -> PathBuf {
     repo_root.join(".nina-sui").join("gemini_config.json")
 }
 
+fn calendar_file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
+static CALENDAR_MEM_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<PathBuf, (u64, u128, CalendarStoreData)>>,
+> = std::sync::OnceLock::new();
+
+fn calendar_cache(
+) -> &'static std::sync::RwLock<std::collections::HashMap<PathBuf, (u64, u128, CalendarStoreData)>> {
+    CALENDAR_MEM_CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
 fn load_store(repo_root: &Path) -> CalendarStoreData {
     let path = calendar_store_path(repo_root);
+    let stamp = calendar_file_stamp(&path);
+    if let Some((len, mtime)) = stamp {
+        if let Ok(guard) = calendar_cache().read() {
+            if let Some((c_len, c_mtime, cached)) = guard.get(&path) {
+                if *c_len == len && *c_mtime == mtime {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
     let mut store = if path.is_file() {
         fs::read_to_string(&path)
             .ok()
@@ -512,6 +549,12 @@ fn load_store(repo_root: &Path) -> CalendarStoreData {
         rec.normalize();
     }
 
+    if let Some((len, mtime)) = stamp {
+        if let Ok(mut guard) = calendar_cache().write() {
+            guard.insert(path, (len, mtime, store.clone()));
+        }
+    }
+
     store
 }
 
@@ -520,8 +563,15 @@ fn save_store(repo_root: &Path, data: &CalendarStoreData) -> std::io::Result<()>
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
-    fs::write(path, json)
+    // Compact JSON 節省約 40% 磁碟體積並加快讀寫與 Drive 同步
+    let json = serde_json::to_string(data).map_err(std::io::Error::other)?;
+    fs::write(&path, json)?;
+    if let Some((len, mtime)) = calendar_file_stamp(&path) {
+        if let Ok(mut guard) = calendar_cache().write() {
+            guard.insert(path, (len, mtime, data.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn load_gemini_config(repo_root: &Path) -> GeminiLocalConfig {
@@ -1122,13 +1172,8 @@ pub fn build_calendar_interval_report(
         }
     }
 
-    completed_tasks.sort_by(|a, b| b.completed_date.cmp(&a.completed_date).then_with(|| a.key.cmp(&b.key)));
-    in_progress_tasks.sort_by(|a, b| {
-        b.completion_percent
-            .cmp(&a.completion_percent)
-            .then_with(|| b.active_days.cmp(&a.active_days))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    completed_tasks.sort_by(|a, b| crate::jira::compare_jira_keys_desc(&a.key, &b.key));
+    in_progress_tasks.sort_by(|a, b| crate::jira::compare_jira_keys_desc(&a.key, &b.key));
 
     // 組合「複製清單」格式（每個主任務完成率 + 該時間區間內已完成的 sub-task 條列）
     let mut copy_lines: Vec<String> = Vec::new();
@@ -2164,13 +2209,6 @@ pub async fn run_gemini_grill(
     req: GrillWorkTaskRequest,
 ) -> GrillWorkTaskResponse {
     let antigravity_prompt = build_antigravity_grill_prompt(&req);
-    let (maybe_key, model, _source) =
-        resolve_gemini_credentials(repo_root, req.api_key.as_deref(), req.model.as_deref());
-
-    let Some(api_key) = maybe_key else {
-        return guided_local_grill(&req, antigravity_prompt, None);
-    };
-
     let user_round = req.messages.iter().filter(|m| m.role == "user").count();
     let existing_list = if req.existing_work_titles.is_empty() {
         "目前無其他工作項目".to_string()
@@ -2192,6 +2230,83 @@ pub async fn run_gemini_grill(
 {{\"reply\": \"給使用者的繁體中文回應或問題\", \"readyToAdd\": boolean, \"suggestedTask\": null | {{\"title\": \"簡潔明確標題\", \"priority\": \"high\"|\"medium\"|\"low\", \"estimatedMinutes\": 60, \"definitionOfDone\": \"具體驗收標準\", \"subtasks\": [\"步驟1\", \"步驟2\"], \"grillSummary\": \"一句話總結討論重點\", \"jiraKey\": null | \"PROJ-123\"}}}}",
         date = req.date
     );
+
+    // 1. 優先使用已登入 Google 帳號（原生 OAuth 2.0 + generative-language Scope）
+    let mut transcript_lines: Vec<String> = req
+        .messages
+        .iter()
+        .filter(|m| !m.content.trim().is_empty())
+        .map(|m| {
+            let who = if m.role == "user" { "使用者" } else { "Gemini" };
+            format!("{who}：{}", m.content.trim())
+        })
+        .collect();
+    if transcript_lines.is_empty() {
+        transcript_lines.push("使用者：我想新增一個今日工作任務，請開始對我進行 Grill-Me 訪談。".to_string());
+    } else if req.force_finalize {
+        transcript_lines.push("使用者：請根據以上所有討論內容，立即收斂並產出最終的 suggestedTask（readyToAdd=true）。".to_string());
+    }
+    let oauth_model = std::env::var("NINA_GEMINI_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| crate::google_auth::DEFAULT_GEMINI_MODEL.to_string());
+    if let Ok(raw_text) = crate::google_auth::call_gemini_with_google_oauth(
+        repo_root,
+        Some(&system_prompt),
+        &transcript_lines.join("\n\n"),
+        false,
+        45,
+    )
+    .await
+    {
+        let cleaned_json = raw_text
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OAuthGrillJson {
+            reply: String,
+            #[serde(default)]
+            ready_to_add: bool,
+            #[serde(default)]
+            suggested_task: Option<SuggestedWorkTask>,
+        }
+
+        if let Ok(parsed) = serde_json::from_str::<OAuthGrillJson>(cleaned_json) {
+            return GrillWorkTaskResponse {
+                mode: "google_oauth_gemini".to_string(),
+                model: format!("Google Gemini · {oauth_model}"),
+                reply: parsed.reply,
+                ready_to_add: parsed.ready_to_add || parsed.suggested_task.is_some(),
+                question_round: user_round,
+                suggested_task: parsed.suggested_task,
+                antigravity_prompt,
+                warning: None,
+            };
+        }
+        return GrillWorkTaskResponse {
+            mode: "google_oauth_gemini".to_string(),
+            model: format!("Google Gemini · {oauth_model}"),
+            reply: raw_text,
+            ready_to_add: false,
+            question_round: user_round,
+            suggested_task: None,
+            antigravity_prompt,
+            warning: None,
+        };
+    }
+
+    let (maybe_key, model, _source) =
+        resolve_gemini_credentials(repo_root, req.api_key.as_deref(), req.model.as_deref());
+
+    let Some(api_key) = maybe_key else {
+        return guided_local_grill(&req, antigravity_prompt, None);
+    };
 
     let mut contents: Vec<Value> = req
         .messages

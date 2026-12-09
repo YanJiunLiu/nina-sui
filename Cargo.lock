@@ -832,6 +832,7 @@ dependencies = [
  "futures-core",
  "http-body-util",
  "reqwest",
+ "ring",
  "rust-embed",
  "serde",
  "serde_json",

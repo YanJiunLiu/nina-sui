@@ -9,6 +9,105 @@ use crate::antigravity::discover_antigravity_home;
 pub const GROUP_CONVERSATIONS: &str = "conversations";
 pub const GROUP_BRAIN: &str = "brain";
 pub const GROUP_ZDOC_PREFIX: &str = "zdoc/";
+pub const UNIFIED_DATA_DIR_NAME: &str = "nina-sui-data";
+
+/// 統一本地同步根目錄（1:1 對應 Google Drive `nina-sui/`）：預設 `<repo_root>/nina-sui-data/`
+pub fn unified_data_root(repo_root: &Path) -> PathBuf {
+    #[cfg(not(test))]
+    {
+        if let Ok(raw) = std::env::var("NINA_DATA_DIR") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return resolve_user_path(repo_root, trimmed);
+            }
+        }
+    }
+    repo_root.join(UNIFIED_DATA_DIR_NAME)
+}
+
+pub fn unified_zdoc_dir(repo_root: &Path) -> PathBuf {
+    unified_data_root(repo_root).join("zdoc")
+}
+
+pub fn unified_wiki_dir(repo_root: &Path) -> PathBuf {
+    unified_data_root(repo_root).join("wiki-doc")
+}
+
+pub fn unified_schema_dir(repo_root: &Path) -> PathBuf {
+    unified_data_root(repo_root).join("schema")
+}
+
+pub fn unified_vault_dir(repo_root: &Path) -> PathBuf {
+    unified_data_root(repo_root).join("vault")
+}
+
+fn dir_has_non_hidden_entries(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .ok()
+        .map(|it| {
+            it.flatten().any(|e| {
+                !e.file_name().to_string_lossy().starts_with('.')
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn copy_dir_non_destructive(src: &Path, dst: &Path) {
+    if !src.is_dir() {
+        return;
+    }
+    let _ = fs::create_dir_all(dst);
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let s = entry.path();
+        let d = dst.join(&name);
+        if s.is_dir() {
+            copy_dir_non_destructive(&s, &d);
+        } else if s.is_file() && !d.exists() {
+            let _ = fs::copy(&s, &d);
+        }
+    }
+}
+
+/// 確保 `<repo_root>/nina-sui-data/{zdoc,wiki-doc,schema,vault}` 存在，並無痛將舊位置檔案安全複製遷移（不刪除原檔）
+pub fn ensure_unified_data_layout(repo_root: &Path) {
+    let zdoc_dir = unified_zdoc_dir(repo_root);
+    let wiki_dir = unified_wiki_dir(repo_root);
+    let schema_dir = unified_schema_dir(repo_root);
+    let vault_dir = unified_vault_dir(repo_root);
+    let _ = fs::create_dir_all(&zdoc_dir);
+    let _ = fs::create_dir_all(&wiki_dir);
+    let _ = fs::create_dir_all(&schema_dir);
+    let _ = fs::create_dir_all(&vault_dir);
+
+    // 遷移舊版 .nina-sui/wiki -> nina-sui-data/wiki-doc
+    let legacy_wiki = repo_root.join(".nina-sui").join("wiki");
+    if !dir_has_non_hidden_entries(&wiki_dir) && dir_has_non_hidden_entries(&legacy_wiki) {
+        copy_dir_non_destructive(&legacy_wiki, &wiki_dir);
+    }
+
+    // 遷移舊版 zdoc -> nina-sui-data/zdoc
+    if !dir_has_non_hidden_entries(&zdoc_dir) {
+        let legacy_repo_zdoc = repo_root.join("zdoc");
+        if dir_has_non_hidden_entries(&legacy_repo_zdoc) {
+            copy_dir_non_destructive(&legacy_repo_zdoc, &zdoc_dir);
+        } else {
+            #[cfg(not(test))]
+            if let Some(base) = BaseDirs::new() {
+                let legacy_agy_zdoc = base.home_dir().join(".gemini/antigravity/zdoc");
+                if dir_has_non_hidden_entries(&legacy_agy_zdoc) {
+                    copy_dir_non_destructive(&legacy_agy_zdoc, &zdoc_dir);
+                }
+            }
+        }
+    }
+}
 pub const DEFAULT_GROUP_UNCATEGORIZED: &str = "uncategorized";
 
 pub const ZDOC_PALETTE: &[&str] = &[
@@ -333,7 +432,19 @@ impl WorkspaceSettings {
         discover_antigravity_home(fallback_cli)
     }
 
-    /// 解析 `zdoc/` 根目錄：預設為 `<ANTIGRAVITY_HOME>/zdoc`（`~/.gemini/antigravity/zdoc`）
+    /// 偵測指定的 Antigravity 目錄是否真實包含 Antigravity IDE 狀態（避免單純因存在 zdoc 目錄而誤判）
+    pub fn is_valid_antigravity_home(path: &Path) -> bool {
+        if !path.is_dir() {
+            return false;
+        }
+        path.join("brain").is_dir()
+            || path.join("conversations").is_dir()
+            || path.join("daemon").is_dir()
+            || path.join("code_tracker").is_dir()
+            || path.join("config").is_dir()
+    }
+
+    /// 解析 `zdoc/` 根目錄：預設統一於 `<repo_root>/nina-sui-data/zdoc`（與 Google Drive `nina-sui/zdoc` 1:1 對應）
     pub fn resolve_zdoc_root(
         &self,
         repo_root: &Path,
@@ -345,13 +456,12 @@ impl WorkspaceSettings {
                 return resolve_user_path(repo_root, trimmed);
             }
         }
-        if let Some(agy) = self.resolve_antigravity_home(fallback_cli) {
-            return agy.join("zdoc");
+        if let Some(cli_agy) = fallback_cli {
+            if cli_agy.join("zdoc").is_dir() {
+                return cli_agy.join("zdoc");
+            }
         }
-        if let Some(base) = BaseDirs::new() {
-            return base.home_dir().join(".gemini/antigravity/zdoc");
-        }
-        repo_root.join("zdoc")
+        unified_zdoc_dir(repo_root)
     }
 
     pub fn find_group(&self, group_id: &str) -> Option<FolderGroup> {
@@ -366,7 +476,7 @@ impl WorkspaceSettings {
         let resolved_home = self.resolve_antigravity_home(fallback_cli_agy);
         let agy_connected = resolved_home
             .as_ref()
-            .map(|p| p.join("brain").is_dir() || p.is_dir())
+            .map(|p| Self::is_valid_antigravity_home(p))
             .unwrap_or(false);
         let resolved_zdoc = self.resolve_zdoc_root(repo_root, fallback_cli_agy);
         let resolved_zdoc_canon = resolved_zdoc.canonicalize().unwrap_or(resolved_zdoc);
