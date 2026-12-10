@@ -279,6 +279,10 @@ export interface GDriveGroupSummary {
 
 export interface GDriveSyncPlan {
   zdocRoot: string;
+  localSyncDir?: string;
+  defaultLocalSyncDir?: string;
+  defaultRemoteFolderName?: string;
+  inDocker?: boolean;
   remoteFolderName: string;
   remoteFolderId: string | null;
   lastSyncedAt: string | null;
@@ -452,6 +456,7 @@ export interface WorkTaskItem {
   grillTranscript: GrillMessage[];
   jiraKey?: string | null;
   jiraStatus?: string | null;
+  relations?: string[];
   createdAt: string;
 }
 
@@ -1081,6 +1086,7 @@ export interface CalendarReportTaskSummary {
   subtaskDone: number;
   subtaskTotal: number;
   completedSubtasksInRange: CalendarReportSubtaskItem[];
+  relations?: string[];
   firstDate: string;
   lastDate: string;
   activeDays: number;
@@ -1366,6 +1372,64 @@ export interface GoogleCapabilities {
   gemini: boolean;
 }
 
+export interface GoogleApiProbeStatus {
+  status: 'enabled' | 'disabled' | 'no_scope' | 'signed_out' | 'unknown' | string;
+  apiName: string;
+  serviceId: string;
+  activationUrl?: string | null;
+  message?: string | null;
+  checkedAt?: string | null;
+}
+
+export interface GoogleApiHealthMap {
+  drive: GoogleApiProbeStatus;
+  calendar: GoogleApiProbeStatus;
+  slides: GoogleApiProbeStatus;
+  gemini: GoogleApiProbeStatus;
+}
+
+export interface WorkspaceModulesState {
+  enabledModules: string[];
+  syncedFromDrive: boolean;
+}
+
+export interface GeminiModelOption {
+  id: string;
+  displayName: string;
+  tier: 'pro' | 'flash' | 'lite' | string;
+  available: boolean;
+  unavailableReason?: string | null;
+}
+
+export interface GeminiModelsListResponse {
+  hasApiKey: boolean;
+  defaultModel: string;
+  models: GeminiModelOption[];
+  warning?: string | null;
+}
+
+export interface CodeFlowStep {
+  stepNumber: number;
+  id: string;
+  title: string;
+  kind: 'entry' | 'struct' | 'function' | 'branch' | 'io' | 'export' | string;
+  summary: string;
+  startLine: number;
+  endLine: number;
+  calls: string[];
+}
+
+export interface CodeFlowAnalyzeResponse {
+  path: string;
+  language: string;
+  totalLines: number;
+  mode: 'local_static' | 'gemini_deep' | string;
+  modelUsed?: string | null;
+  warning?: string | null;
+  summary: string;
+  steps: CodeFlowStep[];
+}
+
 export interface GoogleAuthStatusPublic {
   signedIn: boolean;
   configured: boolean;
@@ -1373,6 +1437,9 @@ export interface GoogleAuthStatusPublic {
   clientId: string;
   hasClientSecret: boolean;
   maskedClientSecret: string | null;
+  hasGeminiApiKey?: boolean;
+  maskedGeminiApiKey?: string | null;
+  geminiModel?: string;
   projectId?: string | null;
   redirectUri: string;
   email: string | null;
@@ -1382,6 +1449,7 @@ export interface GoogleAuthStatusPublic {
   grantedScopes: string[];
   scopeCatalog: GoogleScopeDescriptor[];
   capabilities: GoogleCapabilities;
+  apiHealth?: GoogleApiHealthMap;
   updatedAt: string | null;
 }
 

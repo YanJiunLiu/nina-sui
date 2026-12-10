@@ -1,20 +1,12 @@
-pub mod antigravity;
-pub mod calendar;
 pub mod cli;
-pub mod custom_tabs;
-pub mod fs_browser;
-pub mod gcal;
-pub mod gdrive_sync;
-pub mod gitlab;
-pub mod google_auth;
-pub mod hooks_installer;
-pub mod jira;
-pub mod mcp;
-pub mod pikmin;
-pub mod remote_sources;
+pub mod core;
+pub mod integrations;
+pub mod modules;
 pub mod server;
-pub mod settings;
-pub mod static_store;
-pub mod token_quota;
-pub mod vault;
-pub mod wiki_hub;
+
+// Symmetric flat re-exports so internal `crate::*` paths and integration tests stay concise.
+pub use core::{ai_history, fs_browser, remote_sources, settings, static_store, vault};
+pub use integrations::{
+    antigravity, gdrive_sync, google_auth, hooks_installer, mcp, token_quota, wiki_hub,
+};
+pub use modules::{calendar, code_flow, custom_tabs, gcal, gitlab, jira, pikmin};

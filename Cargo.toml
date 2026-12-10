@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/nina-sui-cli",
-    "practice",
 ]
 
 [workspace.package]
@@ -14,7 +13,6 @@ authors = ["YAN-CHUN LIU"]
 [workspace.dependencies]
 # 內部 Crates
 nina-sui-cli = { path = "crates/nina-sui-cli" }
-practice = { path = "practice" }
 
 # CLI 與 Web Server
 clap = { version = "4.5", features = ["derive", "env"] }

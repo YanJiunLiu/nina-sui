@@ -126,6 +126,8 @@ struct GDrivePlanQuery {
 struct GDriveConfigRequest {
     remote_folder_name: String,
     remote_folder_id: Option<String>,
+    #[serde(default)]
+    local_sync_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -495,13 +497,30 @@ pub fn build_router(
         .route("/api/gcal/categories/:id", delete(handle_gcal_category_delete))
         .route("/api/gcal/events", post(handle_gcal_event_create))
         .route("/api/gcal/events/:id", delete(handle_gcal_event_delete))
-        // 獨立原生 Google OAuth 2.0 登入、官方權限表與進度條 API（不再綁定 Antigravity）
+        // 獨立原生 Google OAuth 2.0 登入、官方權限表、API 啟用探測、Gemini Key 與動態模型 API
         .route("/api/google/auth/status", get(handle_google_auth_status_get))
+        .route("/api/google/auth/check-apis", post(handle_google_auth_check_apis))
         .route("/api/google/auth/config", put(handle_google_auth_config_put))
+        .route("/api/google/gemini-key", put(handle_google_gemini_key_put))
+        .route("/api/google/gemini-models", get(handle_google_gemini_models_get))
+        .route("/api/google/slides/list", get(handle_google_slides_list))
         .route("/api/google/oauth/start", post(handle_google_oauth_start))
         .route("/api/google/oauth/callback", get(handle_google_oauth_callback))
         .route("/api/google/auth/logout", post(handle_google_auth_logout))
         .route("/api/gdrive/sync/progress", get(handle_gdrive_sync_progress))
+        // 領域隔離 AI 對話 History API（jira / pikmin / code_antigravity / calendar_slides）
+        .route("/api/ai-history/:scope", get(handle_ai_history_list).post(handle_ai_history_upsert))
+        .route("/api/ai-history/:scope/:id", delete(handle_ai_history_delete))
+        // 月曆「更新既有簡報」Gemini Plan 與 Docker 本機簡報上傳 API
+        .route("/api/calendar/report/slides/gemini-discuss", post(handle_calendar_slides_gemini_discuss))
+        .route("/api/calendar/slides/local-templates", get(handle_calendar_slides_local_templates_list))
+        .route("/api/calendar/slides/upload-local", post(handle_calendar_slides_upload_local))
+        // 程式碼閱讀分析（動畫流程圖）與 Antigravity 模型／專案交辦（限定於「程式碼」分頁，用完即鎖）
+        .route("/api/code/analyze", post(handle_code_analyze))
+        .route("/api/antigravity/models", get(handle_antigravity_models_get))
+        .route("/api/antigravity/dispatch", post(handle_antigravity_dispatch))
+        // 工作區擴充分頁模組清單（全新 git clone 為空，由 Google Drive 下載還原）
+        .route("/api/workspace/modules", get(handle_workspace_modules_get).put(handle_workspace_modules_put))
         // 統一加密隱私金鑰保險箱 API（AES-256-GCM + PBKDF2，隨 Google Drive 1:1 加密同步）
         .route("/api/vault/status", get(handle_vault_status))
         .route("/api/vault/init", post(handle_vault_init))
@@ -520,6 +539,10 @@ pub fn build_router(
         .route("/api/mcp/install", post(handle_mcp_install))
         .route("/api/mcp/sync/calendar", post(handle_mcp_sync_calendar))
         .route("/api/mcp/sync/gdrive", post(handle_mcp_sync_gdrive))
+        .route(
+            "/api/mcp/sync/gdrive-bidirectional",
+            post(handle_mcp_sync_gdrive_bidirectional),
+        )
         .route(
             "/api/mcp/sync/gdrive-restore",
             post(handle_mcp_sync_gdrive_restore),
@@ -1908,6 +1931,7 @@ async fn handle_gdrive_config(
         &zdoc_root,
         &req.remote_folder_name,
         req.remote_folder_id.as_deref(),
+        req.local_sync_dir.as_deref(),
     ) {
         Ok(plan) => Json(plan).into_response(),
         Err(err) => (
@@ -2138,7 +2162,9 @@ pub fn export_static_site(repo_root: &Path, export_dir: &Path) -> std::io::Resul
 
 #[derive(Debug, Deserialize)]
 struct CalendarReportQuery {
+    #[serde(alias = "startDate")]
     start: String,
+    #[serde(alias = "endDate")]
     end: String,
 }
 
@@ -2521,6 +2547,7 @@ fn google_auth_error_response(err: crate::google_auth::GoogleAuthError) -> Respo
     let status = match err {
         crate::google_auth::GoogleAuthError::NotSignedIn(_) => StatusCode::UNAUTHORIZED,
         crate::google_auth::GoogleAuthError::MissingScope { .. } => StatusCode::FORBIDDEN,
+        crate::google_auth::GoogleAuthError::ApiDisabled { .. } => StatusCode::FORBIDDEN,
         crate::google_auth::GoogleAuthError::ApiError(_) => StatusCode::BAD_GATEWAY,
     };
     (
@@ -2531,6 +2558,7 @@ fn google_auth_error_response(err: crate::google_auth::GoogleAuthError) -> Respo
             "error": err.message(),
             "message": err.message(),
             "requiredScopes": err.required_scopes(),
+            "activationUrl": err.activation_url(),
         })),
     )
         .into_response()
@@ -2542,15 +2570,627 @@ async fn handle_google_auth_status_get(State(state): State<Arc<AppState>>) -> im
     ))
 }
 
+async fn handle_google_auth_check_apis(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::google_auth::probe_google_apis(&state.repo_root, true).await)
+}
+
+async fn handle_google_gemini_key_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::google_auth::UpdateGeminiKeyRequest>,
+) -> impl IntoResponse {
+    match crate::google_auth::save_gemini_api_key_config(&state.repo_root, req) {
+        Ok(status) => Json(status).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
+async fn handle_google_gemini_models_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::google_auth::list_available_gemini_models(&state.repo_root).await)
+}
+
+async fn handle_code_analyze(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::code_flow::CodeFlowAnalyzeRequest>,
+) -> impl IntoResponse {
+    if req.use_gemini {
+        Json(
+            crate::code_flow::analyze_code_with_gemini(
+                &state.repo_root,
+                &req.path,
+                &req.content,
+                req.model.as_deref(),
+            )
+            .await,
+        )
+    } else {
+        Json(crate::code_flow::analyze_code_local(&req.path, &req.content))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SlidesListQuery {
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn handle_google_slides_list(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<SlidesListQuery>,
+) -> impl IntoResponse {
+    match crate::google_auth::list_google_slides_files(&state.repo_root, query.q.as_deref()).await {
+        Ok(files) => Json(json!({ "ok": true, "files": files })).into_response(),
+        Err(err) => google_auth_error_response(err),
+    }
+}
+
+async fn handle_mcp_sync_gdrive_bidirectional(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let zdoc_root = state.static_store.zdoc_root();
+    match crate::google_auth::run_bidirectional_google_drive_sync(&state.repo_root, &zdoc_root).await
+    {
+        Ok(res) => {
+            state.static_store.invalidate_cache();
+            Json(res).into_response()
+        }
+        Err(err) => google_auth_error_response(err),
+    }
+}
+
+async fn handle_ai_history_list(
+    State(state): State<Arc<AppState>>,
+    AxumPath(scope): AxumPath<String>,
+) -> impl IntoResponse {
+    match crate::ai_history::list_history(&state.repo_root, &scope) {
+        Ok(sessions) => Json(json!({ "ok": true, "scope": scope, "sessions": sessions })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err }))).into_response(),
+    }
+}
+
+async fn handle_ai_history_upsert(
+    State(state): State<Arc<AppState>>,
+    AxumPath(scope): AxumPath<String>,
+    Json(req): Json<crate::ai_history::UpsertAiHistoryRequest>,
+) -> impl IntoResponse {
+    match crate::ai_history::upsert_history_session(&state.repo_root, &scope, req) {
+        Ok(session) => Json(json!({ "ok": true, "session": session })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err }))).into_response(),
+    }
+}
+
+async fn handle_ai_history_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath((scope, id)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    match crate::ai_history::delete_history_session(&state.repo_root, &scope, &id) {
+        Ok(sessions) => Json(json!({ "ok": true, "sessions": sessions })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadLocalSlideRequest {
+    file_name: String,
+    content_base64: String,
+}
+
+async fn handle_calendar_slides_local_templates_list(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let dir = crate::settings::unified_data_root(&state.repo_root).join("templates");
+    let mut files: Vec<Value> = Vec::new();
+    if dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                let low = name.to_ascii_lowercase();
+                if !(low.ends_with(".pptx") || low.ends_with(".odp") || low.ends_with(".ppt")) {
+                    continue;
+                }
+                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                files.push(json!({
+                    "name": name,
+                    "path": p.to_string_lossy(),
+                    "size": size,
+                }));
+            }
+        }
+    }
+    Json(json!({ "ok": true, "files": files }))
+}
+
+fn decode_base64_standard(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err(format!("包含無效 Base64 字元 (0x{b:02x})")),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+async fn handle_calendar_slides_upload_local(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UploadLocalSlideRequest>,
+) -> impl IntoResponse {
+    let raw_name = req.file_name.trim();
+    let safe_name: String = Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("template.pptx")
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == '\0' { '_' } else { c })
+        .collect();
+    let low = safe_name.to_ascii_lowercase();
+    if !(low.ends_with(".pptx") || low.ends_with(".odp") || low.ends_with(".ppt")) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "僅支援 .pptx、.odp 或 .ppt 簡報檔案" })),
+        )
+            .into_response();
+    }
+    let clean_b64 = req
+        .content_base64
+        .split_once(",")
+        .map(|(_, b)| b)
+        .unwrap_or(&req.content_base64)
+        .trim();
+    let bytes = match decode_base64_standard(clean_b64) {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "上傳的簡報檔案內容為空" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("解碼簡報檔失敗：{e}") })),
+            )
+                .into_response();
+        }
+    };
+    let dir = crate::settings::unified_data_root(&state.repo_root).join("templates");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("建立 templates 目錄失敗：{e}") })),
+        )
+            .into_response();
+    }
+    let dest = dir.join(&safe_name);
+    if let Err(e) = std::fs::write(&dest, &bytes) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("儲存簡報檔失敗：{e}") })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "ok": true,
+        "name": safe_name,
+        "path": dest.to_string_lossy(),
+        "size": bytes.len(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SlidesGeminiDiscussRequest {
+    start_date: String,
+    end_date: String,
+    #[serde(default)]
+    target_slides_label: Option<String>,
+    #[serde(default)]
+    messages: Vec<crate::calendar::GrillMessage>,
+    #[serde(default)]
+    current_plan: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn handle_calendar_slides_gemini_discuss(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SlidesGeminiDiscussRequest>,
+) -> impl IntoResponse {
+    let report = match crate::calendar::build_calendar_interval_report(
+        &state.repo_root,
+        &req.start_date,
+        &req.end_date,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+        }
+    };
+
+    let target_name = req
+        .target_slides_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("目標 Google 簡報");
+    let sys = format!(
+        "你是專業的工作進度簡報顧問。請根據下方區間（{} ~ {}）的工作進度資料與使用者的補充提示，\
+         產出一份清楚、可直接套用至「{target_name}」的繁體中文 **簡報更新 Implementation Plan**。\n\
+         請包含：\n\
+         1. **預計新增／更新的投影片大綱**（每頁標題與精簡條列重點）\n\
+         2. **重點摘要與進度亮點**（依使用者補充提示調整語氣、對象或重點）\n\
+         3. **執行方式**（將自動新增／更新至目標 Google 簡報中）\n\n\
+         【區間工作進度摘要】\n{}",
+        report.start_date, report.end_date, report.markdown
+    );
+
+    let mut turns: Vec<(String, String)> = req
+        .messages
+        .iter()
+        .map(|m| (m.role.clone(), m.content.clone()))
+        .collect();
+    if let Some(prev) = req.current_plan.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        turns.push((
+            "user".to_string(),
+            format!("請根據以上最新修改意見，重新整理下列既有簡報更新 Plan：\n\n{prev}"),
+        ));
+    }
+
+    match crate::google_auth::call_gemini_chat_with_model(
+        &state.repo_root,
+        Some(&sys),
+        &turns,
+        req.model.as_deref(),
+        false,
+        false,
+        45,
+    )
+    .await
+    {
+        Ok(out) => Json(json!({
+            "ok": true,
+            "mode": "gemini_api",
+            "model": out.model_used,
+            "reply": out.text,
+            "plan": out.text,
+            "warning": out.fallback_notice,
+        }))
+        .into_response(),
+        Err(err) => google_auth_error_response(err),
+    }
+}
+
+/// GET /api/antigravity/models — 由本機 Antigravity（agy usage）動態提供可用模型清單
+async fn handle_antigravity_models_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let live = fetch_agy_live_status(&state.repo_root, false).await;
+    let mut models: Vec<Value> = vec![json!({
+        "id": "inherit",
+        "displayName": "Antigravity 預設模型（自動）",
+        "available": true,
+        "remainingPercent": null,
+    })];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert("inherit".to_string());
+    if live.ok && live.signed_in {
+        for grp in &live.quota_groups {
+            let rem = grp
+                .buckets
+                .first()
+                .map(|b| b.remaining_percent)
+                .unwrap_or(100.0);
+            let avail = rem > 0.0;
+            let id = grp.name.trim().to_string();
+            if !id.is_empty() && seen.insert(id.clone()) {
+                models.push(json!({
+                    "id": id,
+                    "displayName": format!("{} ({:.0}%)", grp.name, rem.max(0.0)),
+                    "available": avail,
+                    "remainingPercent": rem,
+                }));
+            }
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "connected": live.ok && live.signed_in,
+        "models": models,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AntigravityDispatchRequest {
+    /// "learn" | "modify"
+    mode: String,
+    prompt: String,
+    #[serde(default)]
+    open_files: Vec<String>,
+    #[serde(default)]
+    model: Option<String>,
+    /// "plan" | "execute"（預設 "execute" 相容舊呼叫）
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    current_plan: Option<String>,
+}
+
+async fn handle_antigravity_dispatch(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AntigravityDispatchRequest>,
+) -> impl IntoResponse {
+    let prompt_trimmed = req.prompt.trim();
+    if prompt_trimmed.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "請輸入要交辦給 Antigravity 的任務內容" })),
+        )
+            .into_response();
+    }
+
+    // 1. 嚴格檢查本機 Antigravity 官方即時額度（用完直接鎖定，回傳 429）
+    let agy_home = state.static_store.antigravity_home();
+    let mut quota = compute_gemini_token_quota(&state.repo_root, agy_home.as_deref());
+    let live = fetch_agy_live_status(&state.repo_root, false).await;
+    if live.ok && live.signed_in && !live.quota_groups.is_empty() {
+        apply_live_agy_quota(&mut quota, &live.quota_groups);
+    }
+    let exhausted = quota.status == "exhausted" || quota.five_hour_remaining_percent <= 0.0;
+    if exhausted {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "code": "ANTIGRAVITY_QUOTA_EXHAUSTED",
+                "error": format!(
+                    "Antigravity 額度已用盡（5 小時剩餘 {:.0}%），功能已鎖定，請等待重置後再使用。",
+                    quota.five_hour_remaining_percent.max(0.0)
+                ),
+            })),
+        )
+            .into_response();
+    }
+
+    let phase = req.phase.as_deref().unwrap_or("execute").trim();
+    let mode_label = if req.mode == "modify" {
+        "【自動修改專案（Vibe Coding / 內部 MCP）】"
+    } else {
+        "【學習與釐清專案架構（唯讀講解）】"
+    };
+    let files_ctx = if req.open_files.is_empty() {
+        String::new()
+    } else {
+        format!("\n目前在 nina-sui「程式碼」分頁開啟的檔案：\n- {}\n", req.open_files.join("\n- "))
+    };
+    let model_label = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("inherit");
+
+    // 階段 A（phase == "plan"）：產出結構化 Implementation Plan（明確說明接下來打算做什麼 ＋ 最後如何驗證正確與否）
+    if phase.eq_ignore_ascii_case("plan") {
+        let mut plan_md = String::new();
+        plan_md.push_str("# Implementation Plan（Antigravity 任務規劃）\n\n");
+        plan_md.push_str(&format!("- **執行模式**：{mode_label}\n"));
+        plan_md.push_str(&format!("- **指定模型**：`{model_label}`\n"));
+        if !req.open_files.is_empty() {
+            plan_md.push_str(&format!("- **涵蓋檔案**：{}\n", req.open_files.join("、`")));
+        }
+        plan_md.push_str("\n## 1. 目標與預計執行內容（Proposed Changes）\n");
+        plan_md.push_str(&format!("依據您的需求：「{prompt_trimmed}」\n\n"));
+        if let Some(prev) = req.current_plan.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            plan_md.push_str("> 已納入上一版 Plan 並依您最新補充意見重新整理。\n\n");
+            let _ = prev;
+        }
+        if req.mode == "modify" {
+            plan_md.push_str("1. **讀取與分析目標檔案**：精準定位相關函式、資料結構與相依呼叫點。\n");
+            plan_md.push_str("2. **實作程式碼修改**：依需求完成改動，保持既有介面相容並避免引入冗餘碼。\n");
+            plan_md.push_str("3. **同步更新測試**：補充或調整對應單元／整合測試涵蓋新行為。\n");
+        } else {
+            plan_md.push_str("1. **靜態與呼叫鏈追蹤**：逐層解析開啟檔案的進入點、資料流與狀態機。\n");
+            plan_md.push_str("2. **架構重點與關鍵行號整理**：以繁體中文標註核心邏輯與潛在邊界條件（唯讀不改檔）。\n");
+        }
+        plan_md.push_str("\n## 2. 驗證方案（Verification Plan）\n");
+        if req.mode == "modify" {
+            plan_md.push_str("- **編譯檢查**：執行對應建置指令（如 `cargo check` / `pnpm build`），確認 0 errors、0 warnings。\n");
+            plan_md.push_str("- **自動化測試**：執行單元與整合測試（如 `cargo test --workspace`），確認所有既有與新增測試全數通過。\n");
+            plan_md.push_str("- **差異審查**：檢查 `git diff` 確認僅修改計畫範圍內檔案，無非預期副作用。\n");
+        } else {
+            plan_md.push_str("- **程式碼對照驗證**：核對每個流程步驟引用的檔案路徑與行號皆真實存在。\n");
+            plan_md.push_str("- **唯讀保證**：驗證 `git status` 無任何檔案被修改。\n");
+        }
+        return Json(json!({
+            "ok": true,
+            "phase": "plan_ready",
+            "model": model_label,
+            "plan": plan_md,
+            "reply": "已產出 Antigravity Implementation Plan（包含「預計執行內容」與「驗證方案」）。您可於左側補充意見並點「重新整理 Plan」，確認無誤後點右側「確認並執行 Plan」正式派發給 Antigravity。",
+        }))
+        .into_response();
+    }
+
+    let model_hint = if model_label != "inherit" {
+        format!("\n偏好模型：{model_label}")
+    } else {
+        String::new()
+    };
+    let confirmed_plan_ctx = req
+        .current_plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("\n\n已確認之 Implementation Plan（請嚴格依此執行並完成其中的驗證方案）：\n{p}"))
+        .unwrap_or_default();
+    let full_prompt = format!("{mode_label}{files_ctx}{model_hint}\n\n任務需求：\n{prompt_trimmed}{confirmed_plan_ctx}");
+
+    // 2. 若在 Docker 內：僅於實際派發時檢查並透過 NINA_SUI_HOST_BRIDGE 轉發至宿主机
+    if crate::settings::is_running_in_docker() {
+        let bridge_url = std::env::var("NINA_SUI_HOST_BRIDGE")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let Some(burl) = bridge_url else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": "目前執行於 Docker 容器且未設定 NINA_SUI_HOST_BRIDGE，無法呼叫宿主机 Antigravity。"
+                })),
+            )
+                .into_response();
+        };
+        let token_path = state.repo_root.join(".nina-sui").join("bridge_token");
+        let tok = std::fs::read_to_string(&token_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Some(tok) = tok else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": "尚未在宿主机啟動 nina-sui bridge（請在宿主机終端執行 `./target/release/nina-sui bridge --port 4174` 後重試）。"
+                })),
+            )
+                .into_response();
+        };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let health_ok = client
+            .get(format!("{burl}/health"))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+        if !health_ok {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": format!("宿主机 Bridge（{burl}）目前未啟動。請於宿主机執行 `./target/release/nina-sui bridge --port 4174` 後重試。")
+                })),
+            )
+                .into_response();
+        }
+        // 透過 Bridge 轉發至宿主机執行 agy
+        let resp = client
+            .post(format!("{burl}/bridge/dispatch"))
+            .header("x-nina-bridge-token", tok)
+            .json(&json!({
+                "prompt": full_prompt,
+                "model": req.model,
+                "mode": req.mode,
+            }))
+            .send()
+            .await;
+        return match resp {
+            Ok(r) if r.status().is_success() => {
+                let body: Value = r.json().await.unwrap_or_else(|_| json!({ "ok": true }));
+                Json(json!({
+                    "ok": true,
+                    "driver": "host-bridge",
+                    "message": body.get("message").and_then(|v| v.as_str()).unwrap_or("已透過宿主机 Bridge 派發任務給 Antigravity，請於右側「Antigravity 即時動態」檢視進度。")
+                }))
+                .into_response()
+            }
+            Ok(r) => {
+                let st = r.status();
+                let txt = r.text().await.unwrap_or_default();
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "ok": false,
+                        "error": format!("宿主机 Bridge 回傳 HTTP {st}（若宿主机為舊版 Bridge 請重啟最新編譯之 nina-sui bridge）：{txt}")
+                    })),
+                )
+                    .into_response()
+            }
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": format!("連線宿主机 Bridge 失敗：{e}") })),
+            )
+                .into_response(),
+        };
+    }
+
+    // 3. 本機模式：直接以非阻塞背景啟動 `agy` CLI
+    let Some(agy_bin) = crate::mcp::find_agy_cli_binary() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error": "此主機未安裝 Antigravity CLI（~/.gemini/bin/agy），無法派發本機任務。"
+            })),
+        )
+            .into_response();
+    };
+    let mut cmd = std::process::Command::new(&agy_bin);
+    cmd.current_dir(&state.repo_root).arg(&full_prompt);
+    match cmd.spawn() {
+        Ok(child) => Json(json!({
+            "ok": true,
+            "driver": "local-agy",
+            "pid": child.id(),
+            "message": "已派發任務給本機 Antigravity，請於右側「Antigravity 即時動態」追蹤執行進度。"
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("啟動本機 Antigravity 失敗：{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_workspace_modules_get(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::gdrive_sync::load_workspace_modules(&state.repo_root))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateWorkspaceModulesRequest {
+    enabled_modules: Vec<String>,
+}
+
+async fn handle_workspace_modules_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateWorkspaceModulesRequest>,
+) -> impl IntoResponse {
+    match crate::gdrive_sync::save_workspace_modules(&state.repo_root, &req.enabled_modules, false) {
+        Ok(st) => Json(st).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    }
+}
+
 async fn handle_google_auth_config_put(
     State(state): State<Arc<AppState>>,
     Json(req): Json<crate::google_auth::UpdateGoogleAuthConfigRequest>,
 ) -> impl IntoResponse {
     match crate::google_auth::update_google_auth_config(&state.repo_root, req) {
-        Ok(status) => {
-            let _ = crate::vault::sync_from_local_if_unlocked(&state.repo_root);
-            Json(status).into_response()
-        }
+        Ok(status) => Json(status).into_response(),
         Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
     }
 }

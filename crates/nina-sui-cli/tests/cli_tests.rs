@@ -276,7 +276,7 @@ fn test_gdrive_zdoc_sync_plan_and_mark_synced() {
     assert!(plan1.antigravity_prompt.contains("Google Drive"));
 
     // 2. 更新目標資料夾名稱與 Folder ID
-    let plan_cfg = update_sync_config(root, &zdoc_root, "my-zdoc", Some("folder-xyz")).unwrap();
+    let plan_cfg = update_sync_config(root, &zdoc_root, "my-zdoc", Some("folder-xyz"), None).unwrap();
     assert_eq!(plan_cfg.remote_folder_name, "my-zdoc");
     assert_eq!(plan_cfg.remote_folder_id.as_deref(), Some("folder-xyz"));
     assert!(plan_cfg.antigravity_prompt.contains("folder-xyz"));
@@ -618,6 +618,7 @@ fn test_calendar_meals_and_weight_records() {
                 grill_transcript: vec![],
                 jira_key: None,
                 jira_status: None,
+                relations: vec![],
                 created_at: String::new(),
             }],
             work_relation: String::new(),
@@ -1684,6 +1685,7 @@ async fn test_jira_gemini_discuss_guided_fallback() {
             force_plan: true,
             prefer_local_only: true,
             conversation_id: None,
+            model: None,
         },
     )
     .await;
@@ -1758,6 +1760,7 @@ async fn test_jira_gemini_discuss_guided_fallback() {
             force_plan: true,
             prefer_local_only: true,
             conversation_id: None,
+            model: None,
         },
     )
     .await;
@@ -1956,8 +1959,21 @@ async fn test_new_report_slides_gitlab_and_custom_tabs_http() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(discuss["phase"], "plan_ready");
-    let plan = discuss["plan"].clone();
+    // 測試環境無真實 Google 網路連線，嚴格回報 error（不靜默降級成假本地模板）
+    assert_eq!(discuss["phase"], "error");
+    assert!(discuss["plan"].is_null());
+
+    let plan = json!({
+        "title": "發版檢查清單",
+        "description": "發版前檢查項目",
+        "icon": "checklist",
+        "layout": "checklist",
+        "dataFields": ["title", "done"],
+        "features": ["新增項目", "勾選完成"],
+        "apiEndpoints": [],
+        "previewHtml": "<!DOCTYPE html><html><body><h1>發版檢查清單</h1></body></html>",
+        "backupToGdrive": true
+    });
 
     let (status, exec) = send_json(
         &mut app,
@@ -2360,8 +2376,9 @@ async fn unified_data_layout_encrypted_vault_http_and_etag_304_work() {
     assert!(unified_data_root(&root).is_dir());
     assert!(unified_zdoc_dir(&root).join("notes/a.md").is_file());
     assert!(unified_wiki_dir(&root).join("gitlab/00-GITLAB-INDEX.md").is_file());
-    assert!(unified_schema_dir(&root).is_dir());
-    assert!(unified_vault_dir(&root).is_dir());
+    // 零空資料夾原則：尚未建立 schema 或加密保險箱前，不應預先建立空目錄
+    assert!(!unified_schema_dir(&root).exists());
+    assert!(!unified_vault_dir(&root).exists());
 
     let (mut app, _state) = build_router(&root, None, None, false);
 

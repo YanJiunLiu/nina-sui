@@ -1,23 +1,4 @@
-pub mod antigravity;
-pub mod calendar;
-pub mod cli;
-pub mod custom_tabs;
-pub mod fs_browser;
-pub mod gcal;
-pub mod gdrive_sync;
-pub mod gitlab;
-pub mod google_auth;
-pub mod hooks_installer;
-pub mod jira;
-pub mod mcp;
-pub mod pikmin;
-pub mod remote_sources;
-pub mod server;
-pub mod settings;
-pub mod static_store;
-pub mod token_quota;
-pub mod vault;
-pub mod wiki_hub;
+use nina_sui_cli::{cli, hooks_installer, mcp, server};
 
 use clap::Parser;
 use cli::{Cli, Commands, HooksAction, McpAction};

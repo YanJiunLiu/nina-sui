@@ -1,0 +1,902 @@
+/* =========================================================
+   Google OAuth 5-Step Guided Onboarding Wizard
+   ========================================================= */
+
+.ow-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+/* Mode switcher bar */
+.ow-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ow-mode-seg {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+
+.ow-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ow-mode-btn:hover {
+  color: var(--ink-1);
+}
+
+.ow-mode-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.ow-proj-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--brand);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.ow-proj-chip.is-empty {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+
+/* Hero Banner */
+.ow-hero {
+  position: relative;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, #faf7f2 0%, #f4efe6 100%);
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 1.15fr 0.95fr;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.ow-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 1;
+}
+
+.ow-hero-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-1);
+  line-height: 1.35;
+}
+
+.ow-hero-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.ow-hero-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.ow-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+
+.ow-badge.ok {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.ow-badge.brand {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand);
+}
+
+.ow-badge.warn {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: #b45309;
+}
+
+.ow-hero-art {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(212, 205, 192, 0.75);
+  background: #faf7f2;
+  aspect-ratio: 16 / 9;
+  box-shadow: 0 4px 14px rgba(28, 25, 23, 0.06);
+}
+
+.ow-hero-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  animation: owFloatArt 6s ease-in-out infinite;
+}
+
+/* 5-Step Progress Stepper */
+.ow-stepper {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 8px 6px 4px;
+}
+
+.ow-stepper-rail {
+  position: absolute;
+  top: 21px;
+  left: 10%;
+  right: 10%;
+  height: 2px;
+  background: var(--border);
+  z-index: 0;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ow-stepper-rail-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #a04a2a, var(--brand), var(--ok));
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ow-step-btn {
+  position: relative;
+  z-index: 1;
+  border: none;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.ow-step-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--bg-surface);
+  border: 2px solid var(--border-strong);
+  color: var(--ink-3);
+  transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ow-step-btn:hover .ow-step-dot {
+  border-color: var(--ink-2);
+  color: var(--ink-1);
+  transform: translateY(-1px);
+}
+
+.ow-step-btn.is-active .ow-step-dot {
+  background: #a04a2a;
+  border-color: #a04a2a;
+  color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(160, 74, 42, 0.16);
+  transform: scale(1.06);
+}
+
+.ow-step-btn.is-done .ow-step-dot {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #ffffff;
+}
+
+.ow-step-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  line-height: 1.25;
+}
+
+.ow-step-btn.is-active .ow-step-label {
+  color: var(--ink-1);
+  font-weight: 700;
+}
+
+.ow-step-btn.is-done .ow-step-label {
+  color: var(--ok);
+}
+
+/* Active Step Stage Card */
+.ow-stage-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: owStepIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ow-stage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ow-stage-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a04a2a;
+}
+
+.ow-stage-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  margin-top: 2px;
+}
+
+.ow-stage-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+
+/* Animated Visual Mockup Stage */
+.ow-viz-stage {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, #faf8f4 0%, #f3efe7 100%);
+  padding: 10px 12px;
+  overflow: hidden;
+  position: relative;
+}
+
+.ow-viz-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.ow-viz-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.ow-viz-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+  margin-right: 5px;
+  animation: owPulseDot 1.8s ease-in-out infinite;
+}
+
+/* Direct Link Buttons */
+.ow-links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ow-ext-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.ow-ext-btn.primary {
+  background: var(--brand);
+  color: #ffffff;
+  border: 1px solid var(--brand);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
+}
+
+.ow-ext-btn.primary:hover {
+  background: var(--brand-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+}
+
+.ow-ext-btn.secondary {
+  background: var(--bg-elevated);
+  color: var(--ink-1);
+  border: 1px solid var(--border-strong);
+}
+
+.ow-ext-btn.secondary:hover {
+  background: var(--bg-subtle);
+  border-color: var(--ink-3);
+  transform: translateY(-1px);
+}
+
+/* Step 2: 4-API Enable Grid */
+.ow-api-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ow-api-bar {
+  flex: 1;
+  height: 7px;
+  background: var(--bg-subtle);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.ow-api-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--brand), var(--ok));
+  border-radius: 999px;
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ow-api-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.ow-api-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ow-api-card.is-enabled {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+
+.ow-api-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ow-api-icon-wrap {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.ow-api-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.ow-api-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ow-api-desc {
+  font-size: 11px;
+  color: var(--ink-2);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.ow-api-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ow-api-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--brand);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  transition: background 0.14s ease, transform 0.14s ease;
+}
+
+.ow-api-link:hover {
+  background: #dbeafe;
+  transform: translateY(-1px);
+}
+
+.ow-api-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ow-api-card.is-enabled .ow-api-check {
+  color: var(--ok);
+}
+
+/* Step 3: Testing vs Published Comparison */
+.ow-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ow-compare-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  background: var(--bg-elevated);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.ow-compare-card.rec {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+
+.ow-compare-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+/* Step 4: Copyable Redirect URI Pills */
+.ow-uri-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-strong);
+}
+
+.ow-uri-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+
+.ow-uri-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.ow-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-1);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ow-copy-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.ow-copy-btn.copied {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+  animation: owCheckPop 0.28s ease;
+}
+
+/* Step 5: Credential Validation & Action Bar */
+.ow-valid-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  margin-top: 4px;
+}
+
+.ow-valid-hint.ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.ow-valid-hint.warn {
+  color: #b45309;
+}
+
+.ow-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ow-checklist-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  line-height: 1.45;
+}
+
+.ow-num-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: #a04a2a;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* Footer navigation */
+.ow-nav-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.ow-nav-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+/* =========================================================
+   SVG & UI Keyframe Animations
+   ========================================================= */
+
+@keyframes owStepIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes owFloatArt {
+  0%, 100% {
+    transform: scale(1.01) translateY(0);
+  }
+  50% {
+    transform: scale(1.025) translateY(-2px);
+  }
+}
+
+@keyframes owPulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes owCheckPop {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.05);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* SVG Step 1: Cursor clicks project picker -> New Project -> Create */
+.ow-s1-cursor {
+  animation: owS1Cursor 5.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ow-s1-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owS1Ripple 5.4s ease-out infinite;
+}
+
+.ow-s1-dialog {
+  animation: owS1Dialog 5.4s ease-in-out infinite;
+}
+
+.ow-s1-typing {
+  animation: owS1Typing 5.4s steps(8) infinite;
+}
+
+@keyframes owS1Cursor {
+  0%, 12% { transform: translate(0px, 0px); }
+  22%, 34% { transform: translate(92px, -34px); }
+  46%, 62% { transform: translate(235px, 20px); }
+  74%, 88% { transform: translate(310px, 52px); }
+  100% { transform: translate(0px, 0px); }
+}
+
+@keyframes owS1Ripple {
+  0%, 20% { opacity: 0; transform: scale(0.4); }
+  25% { opacity: 0.75; transform: scale(1); }
+  36% { opacity: 0; transform: scale(1.9); }
+  72% { opacity: 0; transform: scale(0.4); }
+  78% { opacity: 0.75; transform: scale(1); }
+  90%, 100% { opacity: 0; transform: scale(1.9); }
+}
+
+@keyframes owS1Dialog {
+  0%, 22% { opacity: 0.25; transform: translateY(4px); }
+  30%, 88% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0.25; transform: translateY(4px); }
+}
+
+@keyframes owS1Typing {
+  0%, 35% { opacity: 0.2; }
+  48%, 90% { opacity: 1; }
+  100% { opacity: 0.2; }
+}
+
+/* SVG Step 2: Pulsing Google Blue Enable Button + Cursor Click */
+.ow-s2-enable-btn {
+  animation: owS2BtnPulse 3.2s ease-in-out infinite;
+}
+
+.ow-s2-cursor {
+  animation: owS2Cursor 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ow-s2-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owS2Ring 3.2s ease-out infinite;
+}
+
+@keyframes owS2BtnPulse {
+  0%, 100% { filter: drop-shadow(0 0 0 rgba(26, 115, 232, 0)); }
+  45%, 60% { filter: drop-shadow(0 0 8px rgba(26, 115, 232, 0.55)); }
+}
+
+@keyframes owS2Cursor {
+  0%, 15% { transform: translate(54px, 24px); }
+  45%, 65% { transform: translate(0px, 0px); }
+  85%, 100% { transform: translate(54px, 24px); }
+}
+
+@keyframes owS2Ring {
+  0%, 46% { opacity: 0; transform: scale(0.5); }
+  54% { opacity: 0.85; transform: scale(1.05); }
+  74%, 100% { opacity: 0; transform: scale(2.1); }
+}
+
+/* SVG Step 3: 3-Beat Auth Platform Highlight */
+.ow-s3-beat1 {
+  animation: owS3Beat1 6s ease-in-out infinite;
+}
+.ow-s3-beat2 {
+  animation: owS3Beat2 6s ease-in-out infinite;
+}
+.ow-s3-beat3 {
+  animation: owS3Beat3 6s ease-in-out infinite;
+}
+
+@keyframes owS3Beat1 {
+  0%, 30% { opacity: 1; stroke-width: 2; }
+  35%, 95% { opacity: 0.45; stroke-width: 1; }
+  100% { opacity: 1; stroke-width: 2; }
+}
+
+@keyframes owS3Beat2 {
+  0%, 30% { opacity: 0.45; stroke-width: 1; }
+  35%, 63% { opacity: 1; stroke-width: 2; }
+  68%, 100% { opacity: 0.45; stroke-width: 1; }
+}
+
+@keyframes owS3Beat3 {
+  0%, 63% { opacity: 0.45; stroke-width: 1; }
+  68%, 96% { opacity: 1; stroke-width: 2; }
+  100% { opacity: 0.45; stroke-width: 1; }
+}
+
+/* SVG Step 4: Live Redirect URI Paste Highlight */
+.ow-s4-paste-glow {
+  animation: owS4Glow 2.8s ease-in-out infinite;
+}
+
+.ow-s4-flow {
+  stroke-dasharray: 5 5;
+  animation: owFlowDash 1.4s linear infinite;
+}
+
+@keyframes owS4Glow {
+  0%, 100% { stroke: #93c5fd; fill: #eff6ff; }
+  50% { stroke: #2563eb; fill: #dbeafe; }
+}
+
+/* SVG Step 5: PKCE Encrypted Flow Lines */
+.ow-s5-flow {
+  stroke-dasharray: 6 5;
+  animation: owFlowDash 1.1s linear infinite;
+}
+
+.ow-s5-flow-rev {
+  stroke-dasharray: 6 5;
+  animation: owFlowDashRev 1.1s linear infinite;
+}
+
+.ow-s5-shield {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owShieldPulse 2.6s ease-in-out infinite;
+}
+
+@keyframes owFlowDash {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+
+@keyframes owFlowDashRev {
+  to {
+    stroke-dashoffset: 22;
+  }
+}
+
+@keyframes owShieldPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+@media (max-width: 640px) {
+  .ow-hero {
+    grid-template-columns: 1fr;
+  }
+  .ow-api-grid,
+  .ow-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ow-hero-art img,
+  .ow-viz-live-dot,
+  .ow-s1-cursor,
+  .ow-s1-ripple,
+  .ow-s1-dialog,
+  .ow-s1-typing,
+  .ow-s2-enable-btn,
+  .ow-s2-cursor,
+  .ow-s2-ring,
+  .ow-s3-beat1,
+  .ow-s3-beat2,
+  .ow-s3-beat3,
+  .ow-s4-paste-glow,
+  .ow-s4-flow,
+  .ow-s5-flow,
+  .ow-s5-flow-rev,
+  .ow-s5-shield {
+    animation: none !important;
+  }
+}

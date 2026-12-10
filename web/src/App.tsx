@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOutline } from './components/BookOutline';
-import { CalendarView } from './components/CalendarView';
-import { CustomTabView } from './components/CustomTabView';
-import { FolderTree } from './components/FolderTree';
-import { GDriveSyncModal } from './components/GDriveSyncModal';
-import { GitLabView } from './components/GitLabView';
+import { BookOutline } from './core/BookOutline';
+import { CalendarView } from './modules/calendar/CalendarView';
+import { CodeReaderView, MAX_CODE_TABS } from './modules/code/CodeReaderView';
+import { CustomTabView } from './modules/custom-tabs/CustomTabView';
+import { FolderTree } from './core/FolderTree';
+import { GDriveSyncModal } from './shared/GDriveSyncModal';
+import { GitLabView } from './modules/gitlab/GitLabView';
 import {
   IconAlert,
   IconBookOpen,
   IconBriefcase,
   IconCalendar,
   IconCloud,
+  IconFileCode,
   IconGitLab,
   IconListTree,
   IconPlus,
@@ -21,14 +23,14 @@ import {
   IconSprout,
   IconUser,
   IconX,
-} from './components/Icons';
-import { JiraView } from './components/JiraView';
-import { LiveTaskPanel } from './components/LiveTaskPanel';
-import { PikminView } from './components/PikminView';
-import { SettingsModal, type SettingsTab } from './components/SettingsModal';
-import { StaticViewer, type ChapterNavItem } from './components/StaticViewer';
-import { TabBuilderModal } from './components/TabBuilderModal';
-import { TokenQuotaPill } from './components/TokenQuotaPill';
+} from './shared/Icons';
+import { JiraView } from './modules/jira/JiraView';
+import { LiveTaskPanel } from './shared/LiveTaskPanel';
+import { PikminView } from './modules/pikmin/PikminView';
+import { SettingsModal, type SettingsTab } from './shared/SettingsModal';
+import { StaticViewer, type ChapterNavItem } from './core/StaticViewer';
+import { TabBuilderModal } from './modules/custom-tabs/TabBuilderModal';
+import { TokenQuotaPill } from './shared/TokenQuotaPill';
 import type {
   BookChapter,
   BookOutlineResponse,
@@ -41,11 +43,14 @@ import type {
   LiveCaptureSnapshot,
   StaticTreeNode,
   StaticTreeResponse,
+  WorkspaceModulesState,
 } from './types/companion';
+import { evaluateGoogleFeature } from './utils/googleGuard';
 
 type CenterTab =
   | 'outline'
   | 'reader'
+  | 'code'
   | 'calendar'
   | 'gitlab'
   | 'jira'
@@ -111,12 +116,15 @@ export const App: React.FC = () => {
   const [googlePopoverOpen, setGooglePopoverOpen] = useState(false);
   const [loadingStatic, setLoadingStatic] = useState<boolean>(() => !readSessionCache('nina_tree_cache'));
 
-  // Dynamic sandbox custom tabs ("＋" Gemini Builder)
+  // Dynamic sandbox custom tabs ("＋" Gemini Builder) & Drive-synced optional modules
+  const [enabledModules, setEnabledModules] = useState<string[]>([]);
   const [customTabs, setCustomTabs] = useState<CustomTabManifest[]>([]);
   const [tabBuilderOpen, setTabBuilderOpen] = useState(false);
   const [editingCustomTab, setEditingCustomTab] = useState<CustomTabDetail | null>(null);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [codeOpenPaths, setCodeOpenPaths] = useState<string[]>([]);
+  const [activeCodePath, setActiveCodePath] = useState<string | null>(null);
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
   const [activeGroupFilter, setActiveGroupFilter] = useState<string>('all');
 
@@ -148,9 +156,16 @@ export const App: React.FC = () => {
 
   const loadCustomTabs = useCallback(async () => {
     try {
-      const res = await fetch('/api/custom-tabs');
-      if (res.ok) {
-        setCustomTabs(await res.json());
+      const [tabsRes, modRes] = await Promise.all([
+        fetch('/api/custom-tabs'),
+        fetch('/api/workspace/modules'),
+      ]);
+      if (tabsRes.ok) {
+        setCustomTabs(await tabsRes.json());
+      }
+      if (modRes.ok) {
+        const modData: WorkspaceModulesState = await modRes.json();
+        setEnabledModules(modData.enabledModules ?? []);
       }
     } catch {
       // Ignore
@@ -194,7 +209,16 @@ export const App: React.FC = () => {
       .catch(() => {});
     void fetch('/api/google/auth/status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((v: GoogleAuthStatusPublic | null) => v && setGoogleAuth(v))
+      .then((v: GoogleAuthStatusPublic | null) => {
+        if (!v) return;
+        setGoogleAuth(v);
+        if (v.signedIn) {
+          void fetch('/api/google/auth/check-apis', { method: 'POST' })
+            .then((r2) => (r2.ok ? r2.json() : null))
+            .then((v2: GoogleAuthStatusPublic | null) => v2 && setGoogleAuth(v2))
+            .catch(() => {});
+        }
+      })
       .catch(() => {});
     void loadCustomTabs();
   }, [loadCustomTabs]);
@@ -202,13 +226,13 @@ export const App: React.FC = () => {
   const handleRecheckGoogleAccount = useCallback(async () => {
     setCheckingGoogle(true);
     try {
-      const res = await fetch('/api/google/auth/status');
+      const res = await fetch('/api/google/auth/check-apis', { method: 'POST' });
       if (res.ok) {
         const status: GoogleAuthStatusPublic = await res.json();
         setGoogleAuth(status);
         if (status.signedIn) {
           setGoogleAlertDismissed(false);
-          notify(`已登入 Google 帳號：${status.email}`);
+          notify(`已檢查 Google 帳號與 API 狀態：${status.email}`);
         } else {
           notify('尚未登入 nina-sui Google 帳號，Google 相關功能已鎖定', true);
         }
@@ -315,14 +339,55 @@ export const App: React.FC = () => {
     return flattenFiles(tree.roots);
   }, [tree, selectedFilePath]);
 
+  const openFileInCodeTab = useCallback(
+    (path: string) => {
+      setCodeOpenPaths((prev) => {
+        if (prev.includes(path)) {
+          return prev;
+        }
+        if (prev.length >= MAX_CODE_TABS) {
+          const evicted = prev[0];
+          const evictedName = evicted.split('/').pop() || evicted;
+          notify(`程式碼分頁已達上限 ${MAX_CODE_TABS} 個，已自動關閉最舊分頁「${evictedName}」`);
+          return [...prev.slice(1), path];
+        }
+        return [...prev, path];
+      });
+      setActiveCodePath(path);
+    },
+    [notify]
+  );
+
+  const handleCloseCodePath = useCallback((path: string) => {
+    setCodeOpenPaths((prev) => {
+      const idx = prev.indexOf(path);
+      const next = prev.filter((p) => p !== path);
+      setActiveCodePath((curr) => {
+        if (curr !== path) return curr;
+        if (next.length === 0) return null;
+        return next[Math.min(idx, next.length - 1)] ?? next[0];
+      });
+      return next;
+    });
+  }, []);
+
+  const handleCloseAllCodePaths = useCallback(() => {
+    setCodeOpenPaths([]);
+    setActiveCodePath(null);
+  }, []);
+
   const handleOpenFile = useCallback(
     (path: string) => {
-      setSelectedFilePath(path);
       const matched = tree ? findMatchingRoot(tree.roots, path) : undefined;
       if (matched) setSelectedChapterId(matched.id);
+      if (activeTab === 'code') {
+        openFileInCodeTab(path);
+        return;
+      }
+      setSelectedFilePath(path);
       setActiveTab('reader');
     },
-    [tree]
+    [tree, activeTab, openFileInCodeTab]
   );
 
   const handleSelectChapter = useCallback((chapterId: string) => {
@@ -360,35 +425,43 @@ export const App: React.FC = () => {
 
   const handleRenamedPath = useCallback(
     (oldPath: string, newPath: string, kind: 'file' | 'folder') => {
-      if (selectedFilePath === oldPath) {
-        setSelectedFilePath(newPath);
-      } else if (kind === 'folder' && selectedFilePath?.startsWith(`${oldPath}/`)) {
-        setSelectedFilePath(selectedFilePath.replace(`${oldPath}/`, `${newPath}/`));
-      }
+      const rewrite = (p: string): string => {
+        if (p === oldPath) return newPath;
+        if (kind === 'folder' && p.startsWith(`${oldPath}/`)) {
+          return p.replace(`${oldPath}/`, `${newPath}/`);
+        }
+        return p;
+      };
+      if (selectedFilePath) setSelectedFilePath(rewrite(selectedFilePath));
+      setCodeOpenPaths((prev) => prev.map(rewrite));
+      if (activeCodePath) setActiveCodePath(rewrite(activeCodePath));
       if (selectedChapterId === oldPath) {
         setSelectedChapterId(newPath);
       }
       fetchStaticData();
     },
-    [selectedFilePath, selectedChapterId, fetchStaticData]
+    [selectedFilePath, activeCodePath, selectedChapterId, fetchStaticData]
   );
 
   const handleDeletedPath = useCallback(
     (deletedPath: string, kind: 'file' | 'folder') => {
-      if (
-        selectedFilePath &&
-        (selectedFilePath === deletedPath ||
-          (kind === 'folder' && selectedFilePath.startsWith(`${deletedPath}/`)))
-      ) {
+      const isDeleted = (p: string): boolean =>
+        p === deletedPath || (kind === 'folder' && p.startsWith(`${deletedPath}/`));
+      if (selectedFilePath && isDeleted(selectedFilePath)) {
         setSelectedFilePath(null);
-        setActiveTab('outline');
+        if (activeTab === 'reader') setActiveTab('outline');
       }
+      setCodeOpenPaths((prev) => {
+        const next = prev.filter((p) => !isDeleted(p));
+        setActiveCodePath((curr) => (curr && isDeleted(curr) ? (next[0] ?? null) : curr));
+        return next;
+      });
       if (selectedChapterId === deletedPath) {
         setSelectedChapterId(null);
       }
       fetchStaticData();
     },
-    [selectedFilePath, selectedChapterId, fetchStaticData]
+    [selectedFilePath, activeTab, selectedChapterId, fetchStaticData]
   );
 
   const runningCount =
@@ -402,8 +475,10 @@ export const App: React.FC = () => {
   const antigravityAvailable = Boolean(tree?.antigravityConnected);
   const googleConnected = Boolean(googleAuth?.signedIn);
   const googleEmail = googleAuth?.email ?? null;
-  const canUseGoogleDrive = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.drive);
-  const canUseGemini = Boolean(googleAuth?.signedIn && googleAuth?.capabilities.gemini);
+  const driveGuard = evaluateGoogleFeature(googleAuth, 'drive');
+  const geminiGuard = evaluateGoogleFeature(googleAuth, 'gemini');
+  const canUseGoogleDrive = driveGuard.allowed;
+  const canUseGemini = geminiGuard.allowed;
   const googlePillText = startingGoogleOAuth
     ? '開啟登入頁...'
     : !googleAuth
@@ -413,16 +488,15 @@ export const App: React.FC = () => {
         : '登入 Google';
 
   const ensureGeminiReady = useCallback((): boolean => {
-    if (!googleAuth?.signedIn) {
+    const g = evaluateGoogleFeature(googleAuth, 'gemini');
+    if (g.allowed) return true;
+    if (g.layer === 'login') {
       void handleQuickGoogleLogin();
       return false;
     }
-    if (!googleAuth.capabilities.gemini) {
-      notify('尚未授權 Gemini AI（generative-language）權限，請勾選後點擊更新權限', true);
-      handleOpenSettings('google');
-      return false;
-    }
-    return true;
+    notify(g.reason, true);
+    handleOpenSettings('google');
+    return false;
   }, [googleAuth, handleOpenSettings, handleQuickGoogleLogin, notify]);
 
   return (
@@ -477,36 +551,56 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`nav-tab ${activeTab === 'calendar' ? 'active' : ''}`}
-              onClick={() => setActiveTab('calendar')}
+              className={`nav-tab ${activeTab === 'code' ? 'active' : ''}`}
+              onClick={() => setActiveTab('code')}
+              title="唯讀程式碼閱讀、動畫執行流程分析與請求 Antigravity"
             >
-              <IconCalendar size={14} />
-              月曆紀錄
+              <IconFileCode size={14} />
+              程式碼
+              {codeOpenPaths.length > 0 && (
+                <span className="code-nav-count">{codeOpenPaths.length}</span>
+              )}
             </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'gitlab' ? 'active' : ''}`}
-              onClick={() => setActiveTab('gitlab')}
-            >
-              <IconGitLab size={14} />
-              GitLab
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'jira' ? 'active' : ''}`}
-              onClick={() => setActiveTab('jira')}
-            >
-              <IconBriefcase size={14} />
-              Jira
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'pikmin' ? 'active' : ''}`}
-              onClick={() => setActiveTab('pikmin')}
-            >
-              <IconSprout size={14} />
-              皮克敏資訊
-            </button>
+            {enabledModules.includes('calendar') && (
+              <button
+                type="button"
+                className={`nav-tab ${activeTab === 'calendar' ? 'active' : ''}`}
+                onClick={() => setActiveTab('calendar')}
+              >
+                <IconCalendar size={14} />
+                月曆紀錄
+              </button>
+            )}
+            {enabledModules.includes('gitlab') && (
+              <button
+                type="button"
+                className={`nav-tab ${activeTab === 'gitlab' ? 'active' : ''}`}
+                onClick={() => setActiveTab('gitlab')}
+              >
+                <IconGitLab size={14} />
+                GitLab
+              </button>
+            )}
+            {enabledModules.includes('jira') && (
+              <button
+                type="button"
+                className={`nav-tab ${activeTab === 'jira' ? 'active' : ''}`}
+                onClick={() => setActiveTab('jira')}
+              >
+                <IconBriefcase size={14} />
+                Jira
+              </button>
+            )}
+            {enabledModules.includes('pikmin') && (
+              <button
+                type="button"
+                className={`nav-tab ${activeTab === 'pikmin' ? 'active' : ''}`}
+                onClick={() => setActiveTab('pikmin')}
+              >
+                <IconSprout size={14} />
+                皮克敏資訊
+              </button>
+            )}
             {customTabs.map((ct) => {
               const tabKey: CenterTab = `custom:${ct.id}`;
               return (
@@ -754,7 +848,7 @@ export const App: React.FC = () => {
             tree={tree}
             gdrivePlan={gdrivePlan}
             loading={loadingStatic}
-            selectedFilePath={selectedFilePath}
+            selectedFilePath={activeTab === 'code' ? activeCodePath : selectedFilePath}
             selectedChapterId={selectedChapterId}
             activeGroupFilter={activeGroupFilter}
             onSelectGroupFilter={setActiveGroupFilter}
@@ -791,6 +885,22 @@ export const App: React.FC = () => {
               onOpenSubChapter={handleOpenSubChapter}
               onRefresh={fetchStaticData}
               onOpenSettings={handleOpenSettings}
+            />
+          ) : activeTab === 'code' ? (
+            <CodeReaderView
+              openPaths={codeOpenPaths}
+              activePath={activeCodePath}
+              onSelectPath={setActiveCodePath}
+              onClosePath={handleCloseCodePath}
+              onCloseAll={handleCloseAllCodePaths}
+              googleAuth={googleAuth}
+              antigravityAvailable={antigravityAvailable}
+              onOpenGoogleSettings={() => handleOpenSettings('google')}
+              onQuickGoogleLogin={handleQuickGoogleLogin}
+              onNotify={notify}
+              onAntigravityDispatched={() => {
+                if (antigravityAvailable) setLiveOpen(true);
+              }}
             />
           ) : activeTab === 'calendar' ? (
             <CalendarView

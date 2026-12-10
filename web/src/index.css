@@ -10,3 +10,5 @@
 @import './styles/custom-tabs.css';
 @import './styles/live.css';
 @import './styles/modal.css';
+@import './styles/oauth-wizard.css';
+@import './styles/code-reader.css';

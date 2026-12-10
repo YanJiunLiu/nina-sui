@@ -1,0 +1,396 @@
+/* =========================================================
+   Code Reader & Animated Execution Flow Studio
+   ========================================================= */
+
+.cr-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-canvas);
+}
+
+/* Open File Tabs Bar (max 8 tabs) */
+.cr-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.cr-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+}
+
+.cr-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.cr-file-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-1);
+}
+
+.cr-file-tab.active {
+  background: var(--ink-1);
+  border-color: var(--ink-1);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.cr-file-tab-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  padding: 1px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.cr-file-tab-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.cr-tabs-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.cr-limit-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+}
+
+/* Split Workspace: Left Animated Flow + Right Code Viewer */
+.cr-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 355px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+/* Left Flow Pane */
+.cr-flow-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-elevated);
+  border-right: 1px solid var(--border);
+}
+
+.cr-flow-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-surface);
+}
+
+.cr-flow-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.cr-flow-gemini-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-model-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-size: 11.5px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+}
+
+.cr-flow-summary {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: #faf7f2;
+  border-bottom: 1px solid var(--border);
+}
+
+.cr-flow-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Animated SVG Connector between steps */
+.cr-step-connector {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cr-flow-dash {
+  stroke-dasharray: 4 4;
+  animation: crFlowMove 1s linear infinite;
+}
+
+@keyframes crFlowMove {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.cr-step-card {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  padding: 9px 11px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.cr-step-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.cr-step-card.is-active {
+  border-color: #a04a2a;
+  background: #fffaf5;
+  box-shadow: 0 0 0 3px rgba(160, 74, 42, 0.14), 0 6px 16px rgba(160, 74, 42, 0.1);
+  animation: crStepPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes crStepPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(160, 74, 42, 0.14), 0 4px 12px rgba(160, 74, 42, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(160, 74, 42, 0.22), 0 8px 18px rgba(160, 74, 42, 0.16);
+  }
+}
+
+.cr-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-1);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.cr-step-card.is-active .cr-step-num {
+  background: #a04a2a;
+  color: #ffffff;
+}
+
+.cr-step-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cr-step-lines {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cr-step-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.cr-kind-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.cr-kind-badge.entry { background: #ecfdf5; color: #059669; }
+.cr-kind-badge.struct { background: #f5f3ff; color: #7c3aed; }
+.cr-kind-badge.io { background: #eff6ff; color: #2563eb; }
+.cr-kind-badge.branch { background: #fffbeb; color: #d97706; }
+
+/* Right Code Viewer Pane */
+.cr-code-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+
+.cr-code-banner {
+  padding: 8px 14px;
+  background: #fffaf5;
+  border-bottom: 1px solid #f2dfd2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.cr-code-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.62;
+  padding: 8px 0;
+}
+
+.cr-code-line {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  padding: 0 14px 0 0;
+  border-left: 3px solid transparent;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.cr-code-line.is-hl {
+  background: rgba(160, 74, 42, 0.09);
+  border-left-color: #a04a2a;
+}
+
+.cr-code-line.is-hl-start {
+  background: rgba(160, 74, 42, 0.16);
+}
+
+.cr-ln {
+  user-select: none;
+  text-align: right;
+  padding-right: 12px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.cr-code-line.is-hl .cr-ln {
+  color: #a04a2a;
+  font-weight: 700;
+}
+
+.cr-code-txt {
+  white-space: pre;
+  color: var(--ink-1);
+}
+
+.cr-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-3);
+  padding: 36px;
+  text-align: center;
+}
+
+@media (max-width: 960px) {
+  .cr-workspace {
+    grid-template-columns: 1fr;
+    grid-template-rows: 290px minmax(0, 1fr);
+  }
+  .cr-flow-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cr-flow-dash,
+  .cr-step-card.is-active {
+    animation: none !important;
+  }
+}
+
+.code-nav-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}

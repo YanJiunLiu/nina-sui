@@ -917,11 +917,12 @@
 }
 
 .jgm-stepper-inline {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin-left: auto;
-  overflow-x: auto;
+  overflow: visible;
+  flex-shrink: 0;
 }
 
 .jgm-close-btn {

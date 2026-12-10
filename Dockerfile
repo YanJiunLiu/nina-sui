@@ -24,7 +24,6 @@ COPY --from=web-builder /app/web/dist ./web/dist
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY practice ./practice
 
 RUN cargo build --release -p nina-sui-cli
 
@@ -40,8 +39,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /nina-sui
 
+# 預設 Docker 靜態同步資料目錄（可透過 docker-compose.yaml 掛載宿主机目錄覆寫）
+ENV NINA_IN_DOCKER=1 \
+    NINA_DATA_DIR=/data/nina-sui-data \
+    NINA_DRIVE_REMOTE_FOLDER=nina-sui
+
+RUN mkdir -p /data/nina-sui-data/zdoc \
+             /data/nina-sui-data/wiki-doc \
+             /data/nina-sui-data/schema \
+             /data/nina-sui-data/vault \
+             /nina-sui/.nina-sui
+
 COPY --from=rust-builder /app/target/release/nina-sui /usr/local/bin/nina-sui
 
+VOLUME ["/data/nina-sui-data"]
 EXPOSE 4173
 
 CMD ["nina-sui", "serve", "--port", "4173", "--repo", "/nina-sui"]

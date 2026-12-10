@@ -504,11 +504,11 @@
 }
 
 .cal-kpi-bar-fill.routine {
-  background: var(--ok);
+  background: #2563eb;
 }
 
 .cal-kpi-bar-fill.work {
-  background: var(--brand);
+  background: #dc2626;
 }
 
 .cal-kpi-sub {
@@ -704,24 +704,30 @@
   white-space: nowrap;
 }
 
+/* 固定任務：固定藍色標籤 */
 .cal-day-badge.routine {
-  background: var(--bg-subtle);
-  color: var(--ink-2);
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
 }
 
 .cal-day-badge.routine.done {
-  background: var(--ok-soft);
-  color: var(--ok);
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
 }
 
+/* 工作清單：固定紅色標籤 */
 .cal-day-badge.work {
-  background: var(--brand-soft);
-  color: var(--brand);
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
 }
 
 .cal-day-badge.work.done {
-  background: var(--ok-soft);
-  color: var(--ok);
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
 }
 
 /* Right Sticky Universal Day Editor Pane */
@@ -1146,11 +1152,11 @@
 }
 
 .cal-progress-fill.routine {
-  background: linear-gradient(90deg, #10b981, #059669);
+  background: linear-gradient(90deg, #3b82f6, #2563eb);
 }
 
 .cal-progress-fill.work {
-  background: linear-gradient(90deg, #3b82f6, #2563eb);
+  background: linear-gradient(90deg, #ef4444, #dc2626);
 }
 
 .cal-progress-sub {
@@ -2389,8 +2395,9 @@
 }
 
 .cal-day-badge.work.done {
-  background: rgba(15, 118, 110, 0.14);
-  color: #0f766e;
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
 }
 
 /* ── Interval Progress Report × Google Slides Modal ── */
